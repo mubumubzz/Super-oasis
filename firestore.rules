@@ -1,0 +1,416 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptTimestamp(data, field) {
+      return !(field in data) || (data[field] is timestamp && data[field] <= request.time);
+    }
+
+    function isValidMemberList(members) {
+      return members is list && members.size() >= 1 && members.size() <= 30 && members[0] is string;
+    }
+
+    function isValidServerTs(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             isValidOptString(data, 'email', 120) &&
+             isValidOptString(data, 'activeSalonId', 128) &&
+             isValidOptString(data, 'linkedStaffId', 128) &&
+             data.language is string && data.language in ['ml', 'en'] &&
+             (!('notifyAllTurns' in data) || data.notifyAllTurns is bool) &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidSalonCode(data) {
+      return data.salonId is string && isValidId(data.salonId) &&
+             data.salonName is string && data.salonName.size() >= 1 && data.salonName.size() <= 80 &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidServerTs(data.createdAt);
+    }
+
+    function isValidSalon(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 16 &&
+             data.joinCode.matches('^[A-Z0-9_\\-]+$') &&
+             isValidMemberList(data.memberUids) &&
+             data.defaultCommissionPct is int && data.defaultCommissionPct >= 0 && data.defaultCommissionPct <= 100 &&
+             data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 6 &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidJoinRequest(data) {
+      return data.requestUid is string && data.requestUid.size() >= 1 && data.requestUid.size() <= 128 &&
+             data.salonId is string && isValidId(data.salonId) &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidStaffMember(data) {
+      return data.salonId is string && isValidId(data.salonId) &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids) &&
+             isValidOptString(data, 'linkedUserId', 128) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.role is string && data.role in ['OWNER', 'MANAGER', 'STYLIST'] &&
+             isValidOptString(data, 'specialty', 60) &&
+             data.commissionPct is int && data.commissionPct >= 0 && data.commissionPct <= 100 &&
+             data.attendanceStatus is string && data.attendanceStatus in ['PRESENT', 'ABSENT', 'BREAK'] &&
+             data.chairStatus is string && data.chairStatus in ['FREE', 'BUSY', 'OFF_DUTY'] &&
+             data.queueOrderMs is int && data.queueOrderMs >= 0 &&
+             isValidOptTimestamp(data, 'checkedInAt') &&
+             isValidOptTimestamp(data, 'lastTurnStartedAt') &&
+             isValidOptString(data, 'activeBookingId', 128) &&
+             isValidOptString(data, 'activeCustomerName', 80) &&
+             data.todayJobCount is int && data.todayJobCount >= 0 &&
+             data.todayRevenue is int && data.todayRevenue >= 0 &&
+             data.todayCommission is int && data.todayCommission >= 0 &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidSalonService(data) {
+      return data.salonId is string && isValidId(data.salonId) &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             isValidOptString(data, 'nameMl', 80) &&
+             data.price is int && data.price >= 0 && data.price <= 1000000 &&
+             data.durationMin is int && data.durationMin >= 5 && data.durationMin <= 300 &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidBooking(data) {
+      return data.salonId is string && isValidId(data.salonId) &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids) &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80 &&
+             isValidOptString(data, 'customerNote', 120) &&
+             data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 80 &&
+             data.price is int && data.price >= 0 && data.price <= 1000000 &&
+             data.bookingType is string && data.bookingType in ['WALK_IN', 'REGULAR', 'APPOINTMENT'] &&
+             isValidOptString(data, 'assignedStaffId', 128) &&
+             isValidOptString(data, 'assignedStaffName', 60) &&
+             isValidOptString(data, 'assignedStaffUserId', 128) &&
+             isValidOptString(data, 'requestedStaffId', 128) &&
+             data.status is string && data.status in ['WAITING', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] &&
+             data.paymentMethod is string && data.paymentMethod in ['PENDING', 'CASH', 'UPI', 'CARD'] &&
+             isValidOptString(data, 'scheduledTimeLabel', 40) &&
+             isValidOptTimestamp(data, 'startedAt') &&
+             isValidOptTimestamp(data, 'completedAt') &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.salonId is string && isValidId(data.salonId) &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids) &&
+             data.entryType is string && data.entryType in ['SERVICE_INCOME', 'EXPENSE'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.amount is int && data.amount >= 0 && data.amount <= 10000000 &&
+             isValidOptString(data, 'staffId', 128) &&
+             isValidOptString(data, 'staffName', 60) &&
+             data.commissionAmount is int && data.commissionAmount >= 0 && data.commissionAmount <= 10000000 &&
+             isValidOptString(data, 'bookingId', 128) &&
+             data.paymentMethod is string && data.paymentMethod in ['CASH', 'UPI', 'CARD'] &&
+             data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    function isValidTurnNotification(data) {
+      return data.salonId is string && isValidId(data.salonId) &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids) &&
+             data.targetStaffId is string && data.targetStaffId.size() >= 1 && data.targetStaffId.size() <= 128 &&
+             data.targetStaffName is string && data.targetStaffName.size() >= 1 && data.targetStaffName.size() <= 60 &&
+             isValidOptString(data, 'targetUserId', 128) &&
+             data.eventType is string && data.eventType in ['YOUR_TURN', 'REGULAR_ASSIGNED', 'JOB_COMPLETED', 'QUEUE_SHIFTED'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+             isValidOptString(data, 'titleMl', 120) &&
+             isValidOptString(data, 'messageMl', 240) &&
+             data.acknowledged is bool &&
+             isValidServerTs(data.createdAt) &&
+             isValidServerTs(data.updatedAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    // 1. Private User Profile (strict PII isolation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'language', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'activeSalonId', 'linkedStaffId', 'language', 'notifyAllTurns', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeSalonId', 'linkedStaffId', 'language', 'notifyAllTurns', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Salon Join Code Lookup (single-doc get only; no enumeration)
+    match /salon_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(code) &&
+                       isValidSalonCode(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().salonId == code &&
+                       incoming().keys().hasAll(['salonId', 'salonName', 'ownerId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['salonId', 'salonName', 'ownerId', 'createdAt']);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(code) && existing().ownerId == request.auth.uid;
+    }
+
+    // 3. Salon Workspace Root
+    match /salons/{salonId} {
+      allow get: if isSignedIn() && isValidId(salonId) && (request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+      allow create: if isSignedIn() &&
+                       isValidId(salonId) &&
+                       isValidSalon(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       (request.auth.uid in incoming().memberUids) &&
+                       incoming().keys().hasAll(['name', 'ownerId', 'joinCode', 'memberUids', 'defaultCommissionPct', 'currencySymbol', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'ownerId', 'joinCode', 'memberUids', 'defaultCommissionPct', 'currencySymbol', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(salonId) &&
+                       isValidSalon(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().joinCode == existing().joinCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'defaultCommissionPct', 'currencySymbol', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(salonId) && existing().ownerId == request.auth.uid;
+
+      // 3a. Join Requests
+      match /join_requests/{requestUid} {
+        allow get: if isSignedIn() && isValidId(salonId) && isValidId(requestUid) && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(requestUid) &&
+                         request.auth.uid == requestUid &&
+                         isValidJoinRequest(incoming()) &&
+                         incoming().requestUid == request.auth.uid &&
+                         incoming().salonId == salonId &&
+                         incoming().status == 'PENDING' &&
+                         (request.auth.uid in incoming().memberUids) &&
+                         (incoming().ownerId in incoming().memberUids) &&
+                         incoming().memberUids.size() == 2 &&
+                         incoming().keys().hasAll(['requestUid', 'salonId', 'ownerId', 'memberUids', 'displayName', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['requestUid', 'salonId', 'ownerId', 'memberUids', 'displayName', 'status', 'createdAt', 'updatedAt']) &&
+                         exists(/databases/$(database)/documents/salon_codes/$(salonId)) &&
+                         get(/databases/$(database)/documents/salon_codes/$(salonId)).data.ownerId == incoming().ownerId;
+        allow update: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(requestUid) &&
+                         isValidJoinRequest(incoming()) &&
+                         existing().ownerId == request.auth.uid &&
+                         existing().status == 'PENDING' &&
+                         incoming().status in ['APPROVED', 'REJECTED'] &&
+                         incoming().requestUid == existing().requestUid &&
+                         incoming().salonId == existing().salonId &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(salonId) && isValidId(requestUid) &&
+                         (request.auth.uid == existing().ownerId || request.auth.uid == existing().requestUid);
+      }
+
+      // 3b. Staff & Priority Queue
+      match /staff/{staffId} {
+        allow get: if isSignedIn() && isValidId(salonId) && isValidId(staffId) && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(staffId) &&
+                         isValidStaffMember(incoming()) &&
+                         incoming().salonId == salonId &&
+                         (request.auth.uid in incoming().memberUids) &&
+                         incoming().keys().hasAll(['salonId', 'ownerId', 'memberUids', 'name', 'role', 'commissionPct', 'attendanceStatus', 'chairStatus', 'queueOrderMs', 'todayJobCount', 'todayRevenue', 'todayCommission', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['salonId', 'ownerId', 'memberUids', 'linkedUserId', 'name', 'role', 'specialty', 'commissionPct', 'attendanceStatus', 'chairStatus', 'queueOrderMs', 'checkedInAt', 'lastTurnStartedAt', 'activeBookingId', 'activeCustomerName', 'todayJobCount', 'todayRevenue', 'todayCommission', 'createdAt', 'updatedAt']) &&
+                         get(/databases/$(database)/documents/salons/$(salonId)).data.ownerId == incoming().ownerId &&
+                         (request.auth.uid in get(/databases/$(database)/documents/salons/$(salonId)).data.memberUids);
+        allow update: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(staffId) &&
+                         isValidStaffMember(incoming()) &&
+                         (request.auth.uid in existing().memberUids) &&
+                         incoming().salonId == existing().salonId &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Owner full edit & member sync
+                           (existing().ownerId == request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'specialty', 'commissionPct', 'linkedUserId', 'memberUids', 'attendanceStatus', 'chairStatus', 'queueOrderMs', 'checkedInAt', 'lastTurnStartedAt', 'activeBookingId', 'activeCustomerName', 'todayJobCount', 'todayRevenue', 'todayCommission', 'updatedAt'])) ||
+                           // Staff member live queue & attendance operations
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['attendanceStatus', 'chairStatus', 'queueOrderMs', 'checkedInAt', 'lastTurnStartedAt', 'activeBookingId', 'activeCustomerName', 'todayJobCount', 'todayRevenue', 'todayCommission', 'updatedAt']))
+                         );
+        allow delete: if isSignedIn() && isValidId(salonId) && isValidId(staffId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 3c. Service Menu
+      match /services/{serviceId} {
+        allow get: if isSignedIn() && isValidId(salonId) && isValidId(serviceId) && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(serviceId) &&
+                         isValidSalonService(incoming()) &&
+                         incoming().salonId == salonId &&
+                         (request.auth.uid in incoming().memberUids) &&
+                         incoming().keys().hasAll(['salonId', 'ownerId', 'memberUids', 'name', 'price', 'durationMin', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['salonId', 'ownerId', 'memberUids', 'name', 'nameMl', 'price', 'durationMin', 'createdAt', 'updatedAt']) &&
+                         get(/databases/$(database)/documents/salons/$(salonId)).data.ownerId == incoming().ownerId &&
+                         (request.auth.uid in get(/databases/$(database)/documents/salons/$(salonId)).data.memberUids);
+        allow update: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(serviceId) &&
+                         isValidSalonService(incoming()) &&
+                         existing().ownerId == request.auth.uid &&
+                         incoming().salonId == existing().salonId &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameMl', 'price', 'durationMin', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(salonId) && isValidId(serviceId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 3d. Bookings & Walk-in Queue
+      match /bookings/{bookingId} {
+        allow get: if isSignedIn() && isValidId(salonId) && isValidId(bookingId) && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(bookingId) &&
+                         isValidBooking(incoming()) &&
+                         incoming().salonId == salonId &&
+                         (request.auth.uid in incoming().memberUids) &&
+                         incoming().keys().hasAll(['salonId', 'ownerId', 'memberUids', 'customerName', 'serviceName', 'price', 'bookingType', 'status', 'paymentMethod', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['salonId', 'ownerId', 'memberUids', 'customerName', 'customerNote', 'serviceName', 'price', 'bookingType', 'assignedStaffId', 'assignedStaffName', 'assignedStaffUserId', 'requestedStaffId', 'status', 'paymentMethod', 'scheduledTimeLabel', 'startedAt', 'completedAt', 'createdAt', 'updatedAt']) &&
+                         get(/databases/$(database)/documents/salons/$(salonId)).data.ownerId == incoming().ownerId &&
+                         (request.auth.uid in get(/databases/$(database)/documents/salons/$(salonId)).data.memberUids);
+        allow update: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(bookingId) &&
+                         isValidBooking(incoming()) &&
+                         (request.auth.uid in existing().memberUids) &&
+                         incoming().salonId == existing().salonId &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Owner can sync memberUids even on historical bookings
+                           (existing().ownerId == request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])) ||
+                           // Active bookings can transition state (terminal state lock prevents edits after COMPLETED/CANCELLED)
+                           (!(existing().status in ['COMPLETED', 'CANCELLED']) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'customerNote', 'serviceName', 'price', 'bookingType', 'assignedStaffId', 'assignedStaffName', 'assignedStaffUserId', 'requestedStaffId', 'status', 'paymentMethod', 'scheduledTimeLabel', 'startedAt', 'completedAt', 'updatedAt']))
+                         );
+        allow delete: if isSignedIn() && isValidId(salonId) && isValidId(bookingId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 3e. Accounting Ledger
+      match /ledger/{entryId} {
+        allow get: if isSignedIn() && isValidId(salonId) && isValidId(entryId) && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(entryId) &&
+                         isValidLedgerEntry(incoming()) &&
+                         incoming().salonId == salonId &&
+                         (request.auth.uid in incoming().memberUids) &&
+                         incoming().keys().hasAll(['salonId', 'ownerId', 'memberUids', 'entryType', 'title', 'category', 'amount', 'commissionAmount', 'paymentMethod', 'dateKey', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['salonId', 'ownerId', 'memberUids', 'entryType', 'title', 'category', 'amount', 'staffId', 'staffName', 'commissionAmount', 'bookingId', 'paymentMethod', 'dateKey', 'createdAt', 'updatedAt']) &&
+                         get(/databases/$(database)/documents/salons/$(salonId)).data.ownerId == incoming().ownerId &&
+                         (request.auth.uid in get(/databases/$(database)/documents/salons/$(salonId)).data.memberUids);
+        allow update: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(entryId) &&
+                         isValidLedgerEntry(incoming()) &&
+                         existing().ownerId == request.auth.uid &&
+                         incoming().salonId == existing().salonId &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'title', 'category', 'amount', 'paymentMethod', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(salonId) && isValidId(entryId) && existing().ownerId == request.auth.uid;
+      }
+
+      // 3f. Targeted Turn Notifications
+      match /notifications/{notifId} {
+        allow get: if isSignedIn() && isValidId(salonId) && isValidId(notifId) && (request.auth.uid in existing().memberUids);
+        allow list: if isSignedIn() && (request.auth.uid in existing().memberUids);
+        allow create: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(notifId) &&
+                         isValidTurnNotification(incoming()) &&
+                         incoming().salonId == salonId &&
+                         (request.auth.uid in incoming().memberUids) &&
+                         incoming().keys().hasAll(['salonId', 'ownerId', 'memberUids', 'targetStaffId', 'targetStaffName', 'eventType', 'title', 'message', 'acknowledged', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['salonId', 'ownerId', 'memberUids', 'targetStaffId', 'targetStaffName', 'targetUserId', 'eventType', 'title', 'message', 'titleMl', 'messageMl', 'acknowledged', 'createdAt', 'updatedAt']) &&
+                         get(/databases/$(database)/documents/salons/$(salonId)).data.ownerId == incoming().ownerId &&
+                         (request.auth.uid in get(/databases/$(database)/documents/salons/$(salonId)).data.memberUids);
+        allow update: if isSignedIn() &&
+                         isValidId(salonId) &&
+                         isValidId(notifId) &&
+                         isValidTurnNotification(incoming()) &&
+                         (request.auth.uid in existing().memberUids) &&
+                         incoming().salonId == existing().salonId &&
+                         incoming().ownerId == existing().ownerId &&
+                         incoming().createdAt == existing().createdAt && (
+                           (existing().ownerId == request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'acknowledged', 'updatedAt'])) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged', 'updatedAt']))
+                         );
+        allow delete: if isSignedIn() && isValidId(salonId) && isValidId(notifId) && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile storing active salon, linked staff ID, language preference, and email.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Staff or owner display name." },
+        "email": { "type": "string", "description": "Private Google account email." },
+        "activeSalonId": { "type": "string", "description": "Currently selected salon ID." },
+        "linkedStaffId": { "type": "string", "description": "Staff profile ID linked to this phone for targeted notifications." },
+        "language": { "type": "string", "enum": ["ml", "en"], "description": "Preferred UI language." },
+        "notifyAllTurns": { "type": "boolean", "description": "Reception mode toggle to receive alerts for every turn." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "language", "createdAt", "updatedAt"]
+    },
+    "SalonCode": {
+      "title": "SalonCode",
+      "description": "Lookup document mapping a salon join code to its salon ID and owner UID without exposing member data.",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string", "description": "Target salon document ID." },
+        "salonName": { "type": "string", "description": "Display name of the salon." },
+        "ownerId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["salonId", "salonName", "ownerId", "createdAt"]
+    },
+    "Salon": {
+      "title": "Salon",
+      "description": "Shared salon workspace metadata and access control list.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Salon display name." },
+        "ownerId": { "type": "string", "description": "Creator Firebase Auth UID." },
+        "joinCode": { "type": "string", "description": "Uppercase code used by staff phones to request access." },
+        "memberUids": { "type": "array", "description": "Bounded list (max 30) of approved member UIDs." },
+        "defaultCommissionPct": { "type": "integer", "description": "Default staff commission percentage (0-100)." },
+        "currencySymbol": { "type": "string", "description": "Currency symbol, e.g. ₹." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["name", "ownerId", "joinCode", "memberUids", "defaultCommissionPct", "currencySymbol", "createdAt", "updatedAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Pending request from a staff member's phone to join the salon workspace.",
+      "type": "object",
+      "properties": {
+        "requestUid": { "type": "string", "description": "Requester Firebase Auth UID." },
+        "salonId": { "type": "string", "description": "Target salon ID." },
+        "ownerId": { "type": "string", "description": "Salon owner UID." },
+        "memberUids": { "type": "array", "description": "Array containing [ownerId, requestUid]." },
+        "displayName": { "type": "string", "description": "Requester name shown to owner." },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["requestUid", "salonId", "ownerId", "memberUids", "displayName", "status", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Barber/stylist profile tracking attendance, rotating priority timestamp, chair status, and daily earnings.",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "linkedUserId": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "STYLIST"] },
+        "specialty": { "type": "string" },
+        "commissionPct": { "type": "integer" },
+        "attendanceStatus": { "type": "string", "enum": ["PRESENT", "ABSENT", "BREAK"] },
+        "chairStatus": { "type": "string", "enum": ["FREE", "BUSY", "OFF_DUTY"] },
+        "queueOrderMs": { "type": "integer", "description": "Epoch ms controlling FIFO rotating turn priority." },
+        "checkedInAt": { "type": "string", "format": "date-time" },
+        "lastTurnStartedAt": { "type": "string", "format": "date-time" },
+        "activeBookingId": { "type": "string" },
+        "activeCustomerName": { "type": "string" },
+        "todayJobCount": { "type": "integer" },
+        "todayRevenue": { "type": "integer" },
+        "todayCommission": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["salonId", "ownerId", "memberUids", "name", "role", "commissionPct", "attendanceStatus", "chairStatus", "queueOrderMs", "todayJobCount", "todayRevenue", "todayCommission", "createdAt", "updatedAt"]
+    },
+    "SalonService": {
+      "title": "SalonService",
+      "description": "Service catalog item with Malayalam/English labels, price, and duration.",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "nameMl": { "type": "string" },
+        "price": { "type": "integer" },
+        "durationMin": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["salonId", "ownerId", "memberUids", "name", "price", "durationMin", "createdAt", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Walk-in, regular customer override, or scheduled appointment entry.",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "customerName": { "type": "string" },
+        "customerNote": { "type": "string" },
+        "serviceName": { "type": "string" },
+        "price": { "type": "integer" },
+        "bookingType": { "type": "string", "enum": ["WALK_IN", "REGULAR", "APPOINTMENT"] },
+        "assignedStaffId": { "type": "string" },
+        "assignedStaffName": { "type": "string" },
+        "assignedStaffUserId": { "type": "string" },
+        "requestedStaffId": { "type": "string" },
+        "status": { "type": "string", "enum": ["WAITING", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
+        "paymentMethod": { "type": "string", "enum": ["PENDING", "CASH", "UPI", "CARD"] },
+        "scheduledTimeLabel": { "type": "string" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["salonId", "ownerId", "memberUids", "customerName", "serviceName", "price", "bookingType", "status", "paymentMethod", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Accounting entry for completed service revenue or salon expense.",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "entryType": { "type": "string", "enum": ["SERVICE_INCOME", "EXPENSE"] },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "amount": { "type": "integer" },
+        "staffId": { "type": "string" },
+        "staffName": { "type": "string" },
+        "commissionAmount": { "type": "integer" },
+        "bookingId": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI", "CARD"] },
+        "dateKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["salonId", "ownerId", "memberUids", "entryType", "title", "category", "amount", "commissionAmount", "paymentMethod", "dateKey", "createdAt", "updatedAt"]
+    },
+    "TurnNotification": {
+      "title": "TurnNotification",
+      "description": "Targeted notification alert delivered to a specific staff member's phone.",
+      "type": "object",
+      "properties": {
+        "salonId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "targetStaffId": { "type": "string" },
+        "targetStaffName": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["YOUR_TURN", "REGULAR_ASSIGNED", "JOB_COMPLETED", "QUEUE_SHIFTED"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "titleMl": { "type": "string" },
+        "messageMl": { "type": "string" },
+        "acknowledged": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["salonId", "ownerId", "memberUids", "targetStaffId", "targetStaffName", "eventType", "title", "message", "acknowledged", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile with active salon pointer and email."
+    },
+    "/salon_codes/{code}": {
+      "schema": { "$ref": "#/entities/SalonCode" },
+      "description": "Join code lookup document for discovering a salon ID."
+    },
+    "/salons/{salonId}": {
+      "schema": { "$ref": "#/entities/Salon" },
+      "description": "Shared salon configuration and memberUids list."
+    },
+    "/salons/{salonId}/join_requests/{requestUid}": {
+      "schema": { "$ref": "#/entities/JoinRequest" },
+      "description": "Staff requests to join the salon workspace."
+    },
+    "/salons/{salonId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Barber/stylist roster with attendance and rotating priority order."
+    },
+    "/salons/{salonId}/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/SalonService" },
+      "description": "Salon service menu and pricing."
+    },
+    "/salons/{salonId}/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Walk-in queue, regular customer overrides, and appointments."
+    },
+    "/salons/{salonId}/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Daily revenue and expense accounting ledger."
+    },
+    "/salons/{salonId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/TurnNotification" },
+      "description": "Targeted per-barber turn notifications."
+    }
+  }
+}

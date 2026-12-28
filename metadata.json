@@ -1,0 +1,6 @@
+{
+  "name": "Super Oasis",
+  "description": "Super Oasis Group UAE salon attendance, rotating priority queue, bookings, staff-private dashboards, 60/40 tracking, daily cash drawer, and bilingual English/Arabic 5% VAT-inclusive billing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
