@@ -21,8 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
@@ -66,6 +68,12 @@ fun AlertsScreen(
     currentUser: LocalAccount,
     alerts: List<LocalAlert>,
     services: List<LocalService>,
+    biometricEnabled: Boolean = true,
+    hasSavedLogin: Boolean = false,
+    cloudConnectedEmail: String = "",
+    onToggleBiometric: (Boolean) -> Unit = {},
+    onClearSavedLogin: () -> Unit = {},
+    onOpenCloudSync: () -> Unit = {},
     onAcknowledge: (String) -> Unit,
     onToggleLanguage: () -> Unit,
     onToggleDarkTheme: () -> Unit,
@@ -164,13 +172,56 @@ fun AlertsScreen(
                             Text(currentUser.displayName, style = MaterialTheme.typography.titleSmall)
                             Text("@${currentUser.username} • ${currentUser.role.name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Surface(color = BurnishedBrass.copy(alpha = 0.18f), shape = RoundedCornerShape(50)) {
+                        Surface(
+                            color = if (cloudConnectedEmail.isNotBlank()) SageEmerald.copy(alpha = 0.18f) else BurnishedBrass.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(50)
+                        ) {
                             Text(
-                                text = if (isMl) "ലോക്കൽ മോഡ്" else "Local Mode",
+                                text = if (cloudConnectedEmail.isNotBlank()) {
+                                    if (isMl) "ലൈവ് സിങ്ക് ✓" else "Live Sync ✓"
+                                } else {
+                                    if (isMl) "ലോക്കൽ മോഡ്" else "Local Mode"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = BurnishedBrass,
+                                color = if (cloudConnectedEmail.isNotBlank()) SageEmerald else BurnishedBrass,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenCloudSync,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SageEmerald.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_cloud_sync_button")
+                    ) {
+                        Icon(Icons.Filled.CloudDone, null, tint = SageEmerald, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isMl) "ക്ലൗഡ് സിങ്ക് / Google അക്കൗണ്ടുകൾ" else "Cloud Sync / Connected Phones",
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Filled.Fingerprint, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if (isMl) "ഫിംഗർപ്രിന്റ് / ഫേസ് ഐഡി ലോഗിൻ" else "Fingerprint / Face ID Login", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (hasSavedLogin) {
+                                    if (isMl) "ലോഗിൻ സേവ് ചെയ്തിട്ടുണ്ട്" else "Login saved on this device"
+                                } else {
+                                    if (isMl) "അടുത്ത ലോഗിൻ സമയത്ത് സേവ് ചെയ്യാം" else "Save on next password sign-in"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = biometricEnabled, onCheckedChange = onToggleBiometric, modifier = Modifier.testTag("biometric_toggle_switch"))
+                    }
+                    if (hasSavedLogin) {
+                        TextButton(onClick = onClearSavedLogin, modifier = Modifier.testTag("settings_clear_saved_login_button")) {
+                            Text(if (isMl) "സേവ് ചെയ്ത ലോഗിൻ നീക്കം ചെയ്യുക" else "Forget saved login", color = TerracottaRose)
                         }
                     }
 

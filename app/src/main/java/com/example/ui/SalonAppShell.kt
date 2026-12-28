@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatListNumbered
@@ -77,6 +78,7 @@ import com.example.local.LocalService
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
+import com.example.cloud.CloudSyncController
 import com.example.local.UserRole
 import com.example.ui.theme.GlassIconChip
 import com.example.ui.theme.GlassNavItem
@@ -131,7 +133,10 @@ fun SalonAppShell(
     currentUser: LocalAccount,
     showNotifBanner: Boolean,
     onRequestNotifPermission: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    cloudController: CloudSyncController? = null,
+    connectedEmail: String = "",
+    onSignOutCloud: () -> Unit = {}
 ) {
     val config by store.config.collectAsStateWithLifecycle()
     val accounts by store.accounts.collectAsStateWithLifecycle()
@@ -143,6 +148,12 @@ fun SalonAppShell(
     val openingCashMap by store.openingCashMap.collectAsStateWithLifecycle()
     val cashMovements by store.cashMovements.collectAsStateWithLifecycle()
     val toast by store.toast.collectAsStateWithLifecycle()
+    val biometricEnabled by store.biometricEnabled.collectAsStateWithLifecycle()
+    val savedLoginUser by store.savedLoginUser.collectAsStateWithLifecycle()
+    val cloudMeta = cloudController?.cloudMeta?.collectAsStateWithLifecycle()?.value
+    val isSyncing = cloudController?.isSyncing?.collectAsStateWithLifecycle()?.value ?: false
+    val lastSyncedAtMs = cloudController?.lastSyncedAtMs?.collectAsStateWithLifecycle()?.value ?: 0L
+    val syncError = cloudController?.syncError?.collectAsStateWithLifecycle()?.value
 
     val isMl = config.language != "en"
     val isAdmin = currentUser.role == UserRole.ADMIN
@@ -169,6 +180,8 @@ fun SalonAppShell(
     var leaveTrackerStaff by remember { mutableStateOf<LocalAccount?>(null) }
     var showOpeningCashDialog by remember { mutableStateOf(false) }
     var showCashMovementDialog by remember { mutableStateOf(false) }
+    var showShopLocationDialog by remember { mutableStateOf(false) }
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(toast) {
         val msg = toast
@@ -188,16 +201,22 @@ fun SalonAppShell(
     val waitingJobs = remember(jobs) {
         jobs.filter { it.status == JobStatus.WAITING && it.type != JobType.APPOINTMENT }.sortedBy { it.createdAtMs }
     }
+    val visibleActiveJobs = remember(activeJobs, isAdmin, currentUser.id) {
+        if (isAdmin) activeJobs else activeJobs.filter { it.assignedStaffId == currentUser.id }
+    }
     val appointments = remember(jobs, isAdmin, currentUser.id) {
         jobs.filter {
             it.status == JobStatus.WAITING &&
                 it.type == JobType.APPOINTMENT &&
-                (isAdmin || it.requestedStaffId.isEmpty() || it.requestedStaffId == currentUser.id)
+                (isAdmin || it.requestedStaffId == currentUser.id)
         }
             .sortedWith(compareBy<LocalJob> { it.scheduledDateKey.ifBlank { "9999-99-99" } }.thenBy { it.scheduledTimeLabel }.thenBy { it.createdAtMs })
     }
-    val visibleWaitingJobs = remember(waitingJobs, isAdmin, currentUser.id) {
-        if (isAdmin) waitingJobs else waitingJobs.filter { it.requestedStaffId.isEmpty() || it.requestedStaffId == currentUser.id }
+    val visibleWaitingJobs = remember(waitingJobs, priorityQueue, isAdmin, currentUser.id) {
+        if (isAdmin) waitingJobs else waitingJobs.filter {
+            it.requestedStaffId == currentUser.id ||
+                (it.requestedStaffId.isEmpty() && priorityQueue.firstOrNull()?.id == currentUser.id)
+        }
     }
     val summary = remember(ledger, accountingRange, selectedDayKey, selectedMonthKey, isAdmin, currentUser.id) {
         store.summarizeAccounts(
@@ -306,6 +325,20 @@ fun SalonAppShell(
                             }
                         },
                         actions = {
+                            if (cloudController != null) {
+                                GlassIconChip(
+                                    onClick = { showCloudSyncDialog = true },
+                                    modifier = Modifier.testTag("topbar_cloud_sync_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudDone,
+                                        contentDescription = "Cloud Sync",
+                                        tint = if (isSyncing) com.example.ui.theme.BurnishedBrass else com.example.ui.theme.SageEmerald,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
                             GlassIconChip(
                                 onClick = { store.toggleDarkTheme() },
                                 modifier = Modifier.testTag("toggle_theme_button")
@@ -390,12 +423,13 @@ fun SalonAppShell(
                     when (selectedTab) {
                         0 -> QueueFloorScreen(
                             isMl = isMl,
+                            config = config,
                             currencySymbol = config.currencySymbol,
                             todayKey = todayKey,
                             currentUser = currentUser,
                             priorityQueue = priorityQueue,
                             allAccounts = accounts,
-                            activeJobs = activeJobs,
+                            activeJobs = visibleActiveJobs,
                             waitingJobs = visibleWaitingJobs,
                             appointments = appointments,
                             showNotifBanner = showNotifBanner,
@@ -405,11 +439,14 @@ fun SalonAppShell(
                             onStartWaitingJob = { job, staff -> store.startWaitingJob(job.id, staff.id) },
                             onCompleteJob = { job -> jobToBill = job },
                             onCancelJob = { job -> store.cancelJob(job.id) },
-                            onSetAttendance = { acc, st -> store.setAttendance(acc.id, st) }
+                            onSetAttendance = { acc, st -> store.setAttendance(acc.id, st) },
+                            onResetDailyAttendance = { store.resetDailyAttendance() },
+                            onShowToast = { store.showToast(it) }
                         )
 
                         1 -> AdminStaffScreen(
                             isMl = isMl,
+                            config = config,
                             currencySymbol = config.currencySymbol,
                             salonName = config.salonName,
                             currentMonthKey = selectedMonthKey,
@@ -421,6 +458,7 @@ fun SalonAppShell(
                             onOpenCreateUser = { showCreateUserDialog = true },
                             onEditUser = { acc -> editingUser = acc },
                             onEditShopName = { showBillingSettings = true },
+                            onOpenShopLocation = { showShopLocationDialog = true },
                             onOpenLeaveTracker = { staff ->
                                 leaveTrackerStaff = staff
                                 showLeaveTracker = true
@@ -429,7 +467,9 @@ fun SalonAppShell(
                                 store.deleteUserAccount(acc.id).onFailure {
                                     store.showToast(it.message ?: "Error")
                                 }
-                            }
+                            },
+                            onResetDailyAttendance = { store.resetDailyAttendance() },
+                            onShowToast = { store.showToast(it) }
                         )
 
                         2 -> AccountingScreen(
@@ -459,6 +499,15 @@ fun SalonAppShell(
                             currentUser = currentUser,
                             alerts = alerts,
                             services = services,
+                            biometricEnabled = biometricEnabled,
+                            hasSavedLogin = savedLoginUser != null,
+                            cloudConnectedEmail = connectedEmail,
+                            onToggleBiometric = { store.setBiometricEnabled(it) },
+                            onClearSavedLogin = {
+                                store.clearSavedLogin()
+                                store.showToast(if (isMl) "സേവ് ചെയ്ത ലോഗിൻ നീക്കം ചെയ്തു" else "Saved login cleared")
+                            },
+                            onOpenCloudSync = { showCloudSyncDialog = true },
                             onAcknowledge = { store.acknowledgeAlert(it) },
                             onToggleLanguage = { store.toggleLanguage() },
                             onToggleDarkTheme = { store.toggleDarkTheme() },
@@ -539,7 +588,7 @@ fun SalonAppShell(
             job = job,
             staff = assigned,
             onDismiss = { jobToBill = null },
-            onConfirm = { subtotal, discount, method, cashPaid, cardPaid, vatPct ->
+            onConfirm = { subtotal, discount, method, cashPaid, cardPaid, vatPct, vatInclusive ->
                 val createdReceipt = store.completeJob(
                     jobId = job.id,
                     finalPrice = subtotal,
@@ -547,7 +596,8 @@ fun SalonAppShell(
                     method = method,
                     cashPaid = cashPaid,
                     cardPaid = cardPaid,
-                    vatPctOverride = vatPct
+                    vatPctOverride = vatPct,
+                    vatInclusiveOverride = vatInclusive
                 )
                 jobToBill = null
                 if (createdReceipt != null) {
@@ -679,9 +729,45 @@ fun SalonAppShell(
             isMl = isMl,
             config = config,
             onDismiss = { showBillingSettings = false },
-            onSave = { nameEn, nameAr, phone, addrEn, addrAr, vatNo, vatPct, currency ->
-                store.updateBillingSettings(nameEn, nameAr, phone, addrEn, addrAr, vatNo, vatPct, currency)
+            onSave = { nameEn, nameAr, phone, addrEn, addrAr, vatNo, vatPct, vatInclusive, currency ->
+                store.updateBillingSettings(nameEn, nameAr, phone, addrEn, addrAr, vatNo, vatPct, vatInclusive, currency)
                 showBillingSettings = false
+            }
+        )
+    }
+
+    if (showShopLocationDialog) {
+        ShopLocationDialog(
+            isMl = isMl,
+            config = config,
+            onDismiss = { showShopLocationDialog = false },
+            onSave = { enabled, lat, lon, radius ->
+                store.updateGeofenceSettings(enabled, lat, lon, radius)
+                showShopLocationDialog = false
+            }
+        )
+    }
+
+    if (showCloudSyncDialog) {
+        CloudSyncDialog(
+            isMl = isMl,
+            connectedEmail = connectedEmail,
+            meta = cloudMeta,
+            isSyncing = isSyncing,
+            lastSyncedAtMs = lastSyncedAtMs,
+            syncError = syncError,
+            onDismiss = { showCloudSyncDialog = false },
+            onAddApprovedEmail = { email, onDone ->
+                cloudController?.addApprovedEmail(email, onDone)
+                    ?: onDone(Result.failure(IllegalStateException("Cloud not connected")))
+            },
+            onRemoveApprovedEmail = { email ->
+                cloudController?.removeApprovedEmail(email)
+            },
+            onSyncNow = { cloudController?.pushLocalDataToCloud() },
+            onSignOutCloud = {
+                showCloudSyncDialog = false
+                onSignOutCloud()
             }
         )
     }

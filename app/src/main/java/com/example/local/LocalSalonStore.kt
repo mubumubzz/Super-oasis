@@ -2,6 +2,7 @@ package com.example.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.auth.BiometricAuthHelper
 import com.example.notifications.TurnNotificationHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,7 +14,27 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+interface CloudSyncListener {
+    fun onConfigChanged(config: SalonConfig)
+    fun onInvoiceNoIncremented(nextInvoiceNo: Int)
+    fun onAccountUpserted(account: LocalAccount)
+    fun onAccountDeleted(accountId: String)
+    fun onServiceUpserted(service: LocalService)
+    fun onServiceDeleted(serviceId: String)
+    fun onJobUpserted(job: LocalJob)
+    fun onLedgerUpserted(entry: LocalLedgerEntry)
+    fun onLedgerDeleted(entryId: String)
+    fun onAlertUpserted(alert: LocalAlert)
+    fun onLeaveUpserted(leave: LocalLeaveRecord)
+    fun onLeaveDeleted(leaveId: String)
+    fun onOpeningCashChanged(dateKey: String, amount: Long)
+    fun onCashMovementUpserted(movement: LocalCashMovement)
+    fun onCashMovementDeleted(movementId: String)
+    fun onFullSyncNeeded()
+}
+
 class LocalSalonStore(context: Context) {
+    var cloudSyncListener: CloudSyncListener? = null
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("salon_turn_local_db", Context.MODE_PRIVATE)
@@ -51,6 +72,15 @@ class LocalSalonStore(context: Context) {
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
 
+    private val _savedLoginUser = MutableStateFlow<LocalAccount?>(null)
+    val savedLoginUser: StateFlow<LocalAccount?> = _savedLoginUser.asStateFlow()
+
+    private val _biometricEnabled = MutableStateFlow(true)
+    val biometricEnabled: StateFlow<Boolean> = _biometricEnabled.asStateFlow()
+
+    private val _rememberLoginEnabled = MutableStateFlow(true)
+    val rememberLoginEnabled: StateFlow<Boolean> = _rememberLoginEnabled.asStateFlow()
+
     init {
         if (!loadFromPrefs()) {
             seedInitialData()
@@ -70,6 +100,9 @@ class LocalSalonStore(context: Context) {
             val savedUid = prefs.getString(KEY_SESSION_UID, null)
             _currentUser.value = _accounts.value.firstOrNull { it.id == savedUid }
         }
+        _biometricEnabled.value = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true)
+        _rememberLoginEnabled.value = prefs.getBoolean(KEY_REMEMBER_ENABLED, true)
+        refreshSavedLoginUser()
     }
 
     fun clearToast() { _toast.value = null }
@@ -94,9 +127,9 @@ class LocalSalonStore(context: Context) {
         _jobs.value.filter { it.status == JobStatus.WAITING && it.type == JobType.APPOINTMENT }
             .sortedWith(compareBy<LocalJob> { it.scheduledDateKey.ifBlank { "9999-99-99" } }.thenBy { it.scheduledTimeLabel }.thenBy { it.createdAtMs })
 
-    // --- AUTH ---
+    // --- AUTH & SAVED BIOMETRIC LOGIN ---
 
-    fun login(rawUsername: String, rawPassword: String): Result<LocalAccount> {
+    fun login(rawUsername: String, rawPassword: String, rememberLogin: Boolean = _rememberLoginEnabled.value): Result<LocalAccount> {
         val uname = rawUsername.trim().lowercase(Locale.US)
         val pwd = rawPassword.trim()
         val acc = _accounts.value.firstOrNull { it.username.lowercase(Locale.US) == uname }
@@ -105,18 +138,147 @@ class LocalSalonStore(context: Context) {
             return Result.failure(IllegalArgumentException(if (isMl()) "പാസ്‌വേഡ് തെറ്റാണ്" else "Incorrect password"))
         }
         _currentUser.value = acc
+        prefs.edit()
+            .putString(KEY_SESSION_UID, acc.id)
+            .putBoolean(KEY_REMEMBER_ENABLED, rememberLogin)
+            .apply()
+        _rememberLoginEnabled.value = rememberLogin
+        if (rememberLogin) {
+            saveLoginToken(acc.id)
+        } else {
+            clearSavedLogin()
+        }
+        return Result.success(acc)
+    }
+
+    fun unlockWithSavedLogin(): Result<LocalAccount> {
+        val savedUid = prefs.getString(KEY_SAVED_LOGIN_UID, null)
+            ?: return Result.failure(IllegalStateException(if (isMl()) "സേവ് ചെയ്ത ലോഗിൻ ഇല്ല" else "No saved login found"))
+        val cipherBlob = prefs.getString(KEY_SAVED_TOKEN_BLOB, null)
+        val salt = prefs.getString(KEY_SAVED_TOKEN_SALT, null)
+        val hash = prefs.getString(KEY_SAVED_TOKEN_HASH, null)
+        if (cipherBlob.isNullOrBlank() || salt.isNullOrBlank() || hash.isNullOrBlank()) {
+            return Result.failure(IllegalStateException(if (isMl()) "പാസ്‌വേഡ് വീണ്ടും നൽകുക" else "Please enter password again"))
+        }
+        val rawToken = BiometricAuthHelper.decryptToken(cipherBlob)
+        if (rawToken.isNullOrBlank() || !PasswordHasher.verify(rawToken, salt, hash)) {
+            clearSavedLogin()
+            return Result.failure(IllegalStateException(if (isMl()) "സുരക്ഷാ ടോക്കൺ മാറി. പാസ്‌വേഡ് നൽകുക" else "Saved login expired. Enter password."))
+        }
+        val acc = _accounts.value.firstOrNull { it.id == savedUid }
+            ?: run {
+                clearSavedLogin()
+                return Result.failure(IllegalStateException(if (isMl()) "അക്കൗണ്ട് കണ്ടെത്താനായില്ല" else "Saved account no longer exists"))
+            }
+        _currentUser.value = acc
         prefs.edit().putString(KEY_SESSION_UID, acc.id).apply()
         return Result.success(acc)
+    }
+
+    private fun saveLoginToken(userId: String) {
+        val pair = BiometricAuthHelper.generateAndEncryptToken() ?: return
+        val (rawToken, cipherBlob) = pair
+        val salt = PasswordHasher.generateSalt()
+        val hash = PasswordHasher.hashPassword(rawToken, salt)
+        prefs.edit()
+            .putString(KEY_SAVED_LOGIN_UID, userId)
+            .putString(KEY_SAVED_TOKEN_BLOB, cipherBlob)
+            .putString(KEY_SAVED_TOKEN_SALT, salt)
+            .putString(KEY_SAVED_TOKEN_HASH, hash)
+            .apply()
+        refreshSavedLoginUser()
+    }
+
+    fun clearSavedLogin() {
+        prefs.edit()
+            .remove(KEY_SAVED_LOGIN_UID)
+            .remove(KEY_SAVED_TOKEN_BLOB)
+            .remove(KEY_SAVED_TOKEN_SALT)
+            .remove(KEY_SAVED_TOKEN_HASH)
+            .apply()
+        _savedLoginUser.value = null
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        _biometricEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).apply()
+    }
+
+    fun setRememberLoginEnabled(enabled: Boolean) {
+        _rememberLoginEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_REMEMBER_ENABLED, enabled).apply()
+        if (!enabled) clearSavedLogin()
     }
 
     fun logout() {
         _currentUser.value = null
         prefs.edit().remove(KEY_SESSION_UID).apply()
+        refreshSavedLoginUser()
+    }
+
+    private fun refreshSavedLoginUser() {
+        val savedUid = prefs.getString(KEY_SAVED_LOGIN_UID, null)
+        val hasToken = !prefs.getString(KEY_SAVED_TOKEN_BLOB, null).isNullOrBlank()
+        _savedLoginUser.value = if (savedUid != null && hasToken) {
+            _accounts.value.firstOrNull { it.id == savedUid }
+        } else null
     }
 
     private fun refreshCurrentUser() {
         val uid = _currentUser.value?.id ?: return
         _currentUser.value = _accounts.value.firstOrNull { it.id == uid }
+        refreshSavedLoginUser()
+    }
+
+    // --- REMOTE CLOUD APPLY (no echo writes) ---
+
+    fun applyRemoteConfig(remote: SalonConfig) {
+        val keepLang = _config.value.language
+        val keepDark = _config.value.darkTheme
+        _config.value = remote.copy(language = keepLang, darkTheme = keepDark)
+        saveConfig()
+    }
+
+    fun applyRemoteAccounts(remote: List<LocalAccount>) {
+        if (remote.isEmpty()) return
+        _accounts.value = remote
+        saveAccounts()
+        refreshCurrentUser()
+    }
+
+    fun applyRemoteServices(remote: List<LocalService>) {
+        _services.value = remote.sortedBy { it.price }
+        saveServices()
+    }
+
+    fun applyRemoteJobs(remote: List<LocalJob>) {
+        _jobs.value = remote.sortedByDescending { it.createdAtMs }
+        saveJobs()
+    }
+
+    fun applyRemoteLedger(remote: List<LocalLedgerEntry>) {
+        _ledger.value = remote.sortedByDescending { it.createdAtMs }
+        saveLedger()
+    }
+
+    fun applyRemoteAlerts(remote: List<LocalAlert>) {
+        _alerts.value = remote.sortedByDescending { it.createdAtMs }.take(50)
+        saveAlerts()
+    }
+
+    fun applyRemoteLeaves(remote: List<LocalLeaveRecord>) {
+        _leaves.value = remote.sortedByDescending { it.createdAtMs }
+        saveLeaves()
+    }
+
+    fun applyRemoteOpeningCash(remote: Map<String, Long>) {
+        _openingCashMap.value = remote
+        saveCashDrawer()
+    }
+
+    fun applyRemoteCashMovements(remote: List<LocalCashMovement>) {
+        _cashMovements.value = remote.sortedByDescending { it.createdAtMs }
+        saveCashDrawer()
     }
 
     private fun isMl(): Boolean = _config.value.language != "en"
@@ -142,6 +304,7 @@ class LocalSalonStore(context: Context) {
         )
         saveConfig()
         prefs.edit().putBoolean(KEY_BRAND_OASIS_APPLIED, true).apply()
+        cloudSyncListener?.onConfigChanged(_config.value)
         _toast.value = if (isMl()) "സെറ്റിംഗുകൾ സേവ് ചെയ്തു" else "Settings saved"
     }
 
@@ -153,6 +316,7 @@ class LocalSalonStore(context: Context) {
         salonAddressAr: String,
         vatNumber: String,
         vatPct: Int,
+        vatInclusive: Boolean,
         currencySymbol: String
     ) {
         _config.value = _config.value.copy(
@@ -163,14 +327,40 @@ class LocalSalonStore(context: Context) {
             salonAddressAr = salonAddressAr.trim().take(80),
             vatNumber = vatNumber.trim().take(30),
             vatPct = vatPct.coerceIn(0, 30),
+            vatInclusive = vatInclusive,
             currencySymbol = currencySymbol.ifBlank { "AED " }.take(6)
         )
         saveConfig()
         prefs.edit()
             .putBoolean(KEY_UAE_DEFAULTS_APPLIED, true)
             .putBoolean(KEY_BRAND_OASIS_APPLIED, true)
+            .putBoolean(KEY_VAT_EXCL_DEFAULT_V1, true)
             .apply()
+        cloudSyncListener?.onConfigChanged(_config.value)
         _toast.value = if (isMl()) "ബില്ലിംഗ് സെറ്റിംഗുകൾ സേവ് ചെയ്തു" else "Billing settings saved"
+    }
+
+    fun updateGeofenceSettings(
+        enabled: Boolean,
+        latitude: Double,
+        longitude: Double,
+        radiusMeters: Int
+    ) {
+        val cleanRadius = radiusMeters.coerceIn(5, 500)
+        val hasCoords = latitude != 0.0 || longitude != 0.0
+        _config.value = _config.value.copy(
+            geofenceEnabled = enabled && hasCoords,
+            shopLatitude = latitude,
+            shopLongitude = longitude,
+            geofenceRadiusMeters = cleanRadius
+        )
+        saveConfig()
+        cloudSyncListener?.onConfigChanged(_config.value)
+        _toast.value = if (isMl()) {
+            if (enabled && hasCoords) "ഷോപ്പ് GPS ലൊക്കേഷൻ സേവ് ചെയ്തു (${cleanRadius}m പരിധി)" else "GPS ചെക്ക്-ഇൻ ലോക്ക് ഓഫ് ചെയ്തു"
+        } else {
+            if (enabled && hasCoords) "Shop GPS location saved (${cleanRadius}m radius)" else "GPS check-in lock turned off"
+        }
     }
 
     fun resetToSampleData() {
@@ -182,6 +372,7 @@ class LocalSalonStore(context: Context) {
             ?: _accounts.value.firstOrNull { it.role == UserRole.ADMIN }
         prefs.edit().putString(KEY_SESSION_UID, _currentUser.value?.id).apply()
         saveAll()
+        cloudSyncListener?.onFullSyncNeeded()
         _toast.value = if (isMl()) "ഡാറ്റ റീസെറ്റ് ചെയ്തു" else "Sample data reset"
     }
 
@@ -227,6 +418,7 @@ class LocalSalonStore(context: Context) {
         )
         _accounts.value = _accounts.value + newAcc
         saveAccounts()
+        cloudSyncListener?.onAccountUpserted(newAcc)
         _toast.value = if (isMl()) "${newAcc.displayName} (@${newAcc.username}) ചേർത്തു" else "Created @${newAcc.username}"
         return Result.success(Unit)
     }
@@ -280,6 +472,7 @@ class LocalSalonStore(context: Context) {
         _accounts.value = _accounts.value.map { if (it.id == userId) updated else it }
         refreshCurrentUser()
         saveAccounts()
+        cloudSyncListener?.onAccountUpserted(updated)
         val msg = if (!newPassword.isNullOrBlank()) {
             if (isMl()) "@${updated.username} അക്കൗണ്ടും പാസ്‌വേഡും അപ്ഡേറ്റ് ചെയ്തു" else "Updated @${updated.username} & password"
         } else {
@@ -300,6 +493,7 @@ class LocalSalonStore(context: Context) {
         }
         _accounts.value = _accounts.value.filterNot { it.id == userId }
         saveAccounts()
+        cloudSyncListener?.onAccountDeleted(userId)
         _toast.value = if (isMl()) "${target.displayName} നീക്കം ചെയ്തു" else "Removed ${target.displayName}"
         return Result.success(Unit)
     }
@@ -311,27 +505,34 @@ class LocalSalonStore(context: Context) {
         val prevQueue = priorityQueue()
         val wasFirst = prevQueue.firstOrNull()?.id == staffId
         val wasOnlyFree = prevQueue.isEmpty()
-        val targetName = _accounts.value.firstOrNull { it.id == staffId }?.displayName.orEmpty()
+        val prevAccount = _accounts.value.firstOrNull { it.id == staffId }
+        val wasOnVacation = prevAccount?.attendance == AttendanceState.VACATION
+        val targetName = prevAccount?.displayName.orEmpty()
         _accounts.value = _accounts.value.map { acc ->
             if (acc.id != staffId) acc
             else {
-                val wasAbsent = acc.attendance == AttendanceState.ABSENT
+                val wasOffDay = acc.attendance == AttendanceState.ABSENT || acc.attendance == AttendanceState.VACATION
                 val wasAway = acc.attendance != AttendanceState.PRESENT
                 // Taking a break OR arriving / returning always rotates priority to the back right from now
                 val rotateToBack = (state == AttendanceState.BREAK) || (state == AttendanceState.PRESENT && wasAway)
                 val newCheckedIn = when {
-                    state == AttendanceState.ABSENT -> 0L
-                    state == AttendanceState.PRESENT && (wasAbsent || acc.checkedInAtMs <= 0L) -> nowMs
+                    state == AttendanceState.ABSENT || state == AttendanceState.VACATION -> 0L
+                    state == AttendanceState.PRESENT && (wasOffDay || acc.checkedInAtMs <= 0L) -> nowMs
                     else -> acc.checkedInAtMs
+                }
+                val newVacationStarted = when (state) {
+                    AttendanceState.VACATION -> if (acc.vacationStartedAtMs > 0L) acc.vacationStartedAtMs else nowMs
+                    else -> 0L
                 }
                 acc.copy(
                     attendance = state,
                     chair = when (state) {
                         AttendanceState.PRESENT -> if (acc.chair == ChairState.BUSY) ChairState.BUSY else ChairState.FREE
-                        AttendanceState.BREAK, AttendanceState.ABSENT -> if (acc.chair == ChairState.BUSY) ChairState.BUSY else ChairState.OFF_DUTY
+                        AttendanceState.BREAK, AttendanceState.ABSENT, AttendanceState.VACATION -> if (acc.chair == ChairState.BUSY) ChairState.BUSY else ChairState.OFF_DUTY
                     },
                     checkedInAtMs = newCheckedIn,
                     breakStartedAtMs = if (state == AttendanceState.BREAK) nowMs else 0L,
+                    vacationStartedAtMs = newVacationStarted,
                     queueOrderMs = if (rotateToBack) nowMs else acc.queueOrderMs
                 )
             }
@@ -341,8 +542,9 @@ class LocalSalonStore(context: Context) {
 
         val timeLabel = java.text.SimpleDateFormat("h:mm a", Locale.US).format(Date(nowMs))
         val updatedStaff = _accounts.value.firstOrNull { it.id == staffId }
-        when {
-            state == AttendanceState.BREAK -> {
+        if (updatedStaff != null) cloudSyncListener?.onAccountUpserted(updatedStaff)
+        when (state) {
+            AttendanceState.BREAK -> {
                 _toast.value = if (isMl()) {
                     "$targetName ബ്രേക്ക് എടുത്തു ($timeLabel) • പ്രയോറിറ്റി പിന്നിലേക്ക് മാറ്റി"
                 } else {
@@ -361,14 +563,34 @@ class LocalSalonStore(context: Context) {
                     }
                 }
             }
-            state == AttendanceState.PRESENT -> {
-                val rank = priorityQueue().indexOfFirst { it.id == staffId } + 1
+            AttendanceState.PRESENT -> {
+                val arrivedList = _accounts.value
+                    .filter {
+                        it.role == UserRole.STYLIST &&
+                            (it.attendance == AttendanceState.PRESENT || it.attendance == AttendanceState.BREAK) &&
+                            it.checkedInAtMs > 0L
+                    }
+                    .sortedBy { it.checkedInAtMs }
+                val arrivalRank = arrivedList.indexOfFirst { it.id == staffId } + 1
+                val queueRank = priorityQueue().indexOfFirst { it.id == staffId } + 1
                 val arrivedAt = updatedStaff?.checkedInAtMs?.takeIf { it > 0L } ?: nowMs
                 val arrivedLabel = java.text.SimpleDateFormat("h:mm a", Locale.US).format(Date(arrivedAt))
                 _toast.value = if (isMl()) {
-                    "$targetName എത്തിയ സമയം: $arrivedLabel • ഡ്യൂട്ടി തുടങ്ങി" + (if (rank > 0) " (ക്യൂ #$rank)" else "")
+                    val vacNote = if (wasOnVacation) " • വെക്കേഷൻ അവസാനിപ്പിച്ചു" else ""
+                    val ordText = when {
+                        arrivalRank == 1 -> " • ആദ്യം വന്നത് (#1)"
+                        arrivalRank > 1 -> " • വന്ന ക്രമം #$arrivalRank"
+                        else -> ""
+                    }
+                    "$targetName എത്തിയ സമയം: $arrivedLabel$vacNote$ordText" + (if (queueRank > 0) " • ക്യൂ #$queueRank" else "")
                 } else {
-                    "$targetName checked in at $arrivedLabel • Duty started" + (if (rank > 0) " (Queue #$rank)" else "")
+                    val vacNote = if (wasOnVacation) " • Vacation ended" else ""
+                    val ordText = when {
+                        arrivalRank == 1 -> " • Arrived #1 (First)"
+                        arrivalRank > 1 -> " • Arrived #$arrivalRank"
+                        else -> ""
+                    }
+                    "$targetName checked in at $arrivedLabel$vacNote$ordText" + (if (queueRank > 0) " • Queue #$queueRank" else "")
                 }
                 if (wasOnlyFree && updatedStaff?.chair == ChairState.FREE) {
                     emitAlert(
@@ -381,13 +603,72 @@ class LocalSalonStore(context: Context) {
                     )
                 }
             }
-            state == AttendanceState.ABSENT -> {
+            AttendanceState.ABSENT -> {
                 _toast.value = if (isMl()) {
-                    "$targetName ഡ്യൂട്ടി അവസാനിപ്പിച്ചു ($timeLabel)"
+                    if (wasOnVacation) "$targetName വെക്കേഷൻ ഓഫ് ചെയ്തു (ഇന്ന് ഇല്ല)" else "$targetName ഡ്യൂട്ടി അവസാനിപ്പിച്ചു ($timeLabel)"
                 } else {
-                    "$targetName marked absent ($timeLabel)"
+                    if (wasOnVacation) "$targetName vacation turned off (marked absent)" else "$targetName marked absent ($timeLabel)"
                 }
             }
+            AttendanceState.VACATION -> {
+                _toast.value = if (isMl()) {
+                    "$targetName വെക്കേഷൻ ഓൺ ചെയ്തു • ഡ്യൂട്ടിയിൽ ചെക്ക് ഇൻ ചെയ്യുമ്പോൾ താനെ തുറക്കും"
+                } else {
+                    "$targetName set to Vacation (ON) • Auto-clears on check-in"
+                }
+                if (wasFirst) {
+                    priorityQueue().firstOrNull { it.id != staffId }?.let { nextUp ->
+                        emitAlert(
+                            target = nextUp,
+                            kind = AlertKind.YOUR_TURN,
+                            titleEn = "${nextUp.displayName}, you're #1 Next!",
+                            messageEn = "$targetName is now on vacation. You are now #1.",
+                            titleMl = "${nextUp.displayName}, അടുത്തത് നിങ്ങളുടെ പണിയാണ്!",
+                            messageMl = "$targetName വെക്കേഷനിൽ പോയി. ഇപ്പോൾ ക്യൂവിൽ നിങ്ങളാണ് #1."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun resetDailyAttendance() {
+        var cleared = 0
+        var skippedBusy = 0
+        var keptVacation = 0
+        _accounts.value = _accounts.value.map { acc ->
+            if (acc.role != UserRole.STYLIST) {
+                acc
+            } else if (acc.attendance == AttendanceState.VACATION) {
+                // Vacation stays ON continuously across days until turned off or staff checks in
+                keptVacation += 1
+                acc
+            } else if (acc.chair == ChairState.BUSY) {
+                skippedBusy += 1
+                acc
+            } else {
+                cleared += 1
+                acc.copy(
+                    attendance = AttendanceState.ABSENT,
+                    chair = ChairState.OFF_DUTY,
+                    checkedInAtMs = 0L,
+                    breakStartedAtMs = 0L,
+                    queueOrderMs = 0L
+                )
+            }
+        }
+        refreshCurrentUser()
+        saveAccounts()
+        _accounts.value.filter { it.role == UserRole.STYLIST && it.attendance == AttendanceState.ABSENT && it.chair == ChairState.OFF_DUTY }
+            .forEach { cloudSyncListener?.onAccountUpserted(it) }
+        _toast.value = if (isMl()) {
+            val skipNote = if (skippedBusy > 0) " • $skippedBusy പേർ പണിയിൽ" else ""
+            val vacNote = if (keptVacation > 0) " • $keptVacation പേർ വെക്കേഷനിൽ തുടരുന്നു" else ""
+            "അറ്റൻഡൻസ് ക്ലിയർ ചെയ്തു ($cleared പേർ)$skipNote$vacNote"
+        } else {
+            val skipNote = if (skippedBusy > 0) " • $skippedBusy busy skipped" else ""
+            val vacNote = if (keptVacation > 0) " • $keptVacation kept on vacation" else ""
+            "Attendance cleared ($cleared staff)$skipNote$vacNote"
         }
     }
 
@@ -412,16 +693,24 @@ class LocalSalonStore(context: Context) {
         )
         _leaves.value = listOf(rec) + _leaves.value
         saveLeaves()
-        // If leave is for today, mark staff Absent so they leave the active queue
-        if (cleanDate == todayKey()) {
+        cloudSyncListener?.onLeaveUpserted(rec)
+        // If leave is Vacation (today or earlier), turn Vacation ON continuously; otherwise mark Absent for today
+        if (leaveType == LeaveType.VACATION && cleanDate <= todayKey()) {
+            setAttendance(staff.id, AttendanceState.VACATION)
+        } else if (cleanDate == todayKey()) {
             setAttendance(staff.id, AttendanceState.ABSENT)
         }
-        _toast.value = if (isMl()) "${staff.displayName} ലീവ് രേഖപ്പെടുത്തി" else "Leave recorded for ${staff.displayName}"
+        _toast.value = if (isMl()) {
+            if (leaveType == LeaveType.VACATION) "${staff.displayName} വെക്കേഷൻ ഓൺ ചെയ്തു" else "${staff.displayName} ലീവ് രേഖപ്പെടുത്തി"
+        } else {
+            if (leaveType == LeaveType.VACATION) "Vacation enabled for ${staff.displayName}" else "Leave recorded for ${staff.displayName}"
+        }
     }
 
     fun deleteLeave(leaveId: String) {
         _leaves.value = _leaves.value.filterNot { it.id == leaveId }
         saveLeaves()
+        cloudSyncListener?.onLeaveDeleted(leaveId)
     }
 
     fun leaveCountForMonth(staffId: String, monthKey: String): Double =
@@ -442,6 +731,7 @@ class LocalSalonStore(context: Context) {
         )
         _services.value = (_services.value + svc).sortedBy { it.price }
         saveServices()
+        cloudSyncListener?.onServiceUpserted(svc)
         _toast.value = if (isMl()) "സർവീസ് ചേർത്തു" else "Service added"
     }
 
@@ -457,12 +747,14 @@ class LocalSalonStore(context: Context) {
             )
         }.sortedBy { it.price }
         saveServices()
+        _services.value.firstOrNull { it.id == id }?.let { cloudSyncListener?.onServiceUpserted(it) }
         _toast.value = if (isMl()) "സർവീസ് നിരക്ക് അപ്ഡേറ്റ് ചെയ്തു" else "Service updated"
     }
 
     fun deleteService(id: String) {
         _services.value = _services.value.filterNot { it.id == id }
         saveServices()
+        cloudSyncListener?.onServiceDeleted(id)
     }
 
     // --- BOOKINGS, REGULAR OVERRIDE & PRIORITY ROTATION ---
@@ -531,6 +823,8 @@ class LocalSalonStore(context: Context) {
                 else acc.copy(
                     attendance = AttendanceState.PRESENT,
                     chair = ChairState.BUSY,
+                    checkedInAtMs = if (acc.checkedInAtMs > 0L) acc.checkedInAtMs else nowMs,
+                    vacationStartedAtMs = 0L,
                     lastTurnStartedAtMs = nowMs,
                     queueOrderMs = nowMs,
                     activeJobId = jobId,
@@ -598,6 +892,10 @@ class LocalSalonStore(context: Context) {
 
         refreshCurrentUser()
         saveAll()
+        cloudSyncListener?.onJobUpserted(job)
+        if (willStart && targetBarber != null) {
+            _accounts.value.firstOrNull { it.id == targetBarber.id }?.let { cloudSyncListener?.onAccountUpserted(it) }
+        }
     }
 
     fun reassignJobStaff(jobId: String, staffId: String?) {
@@ -609,6 +907,7 @@ class LocalSalonStore(context: Context) {
         }
         saveJobs()
         val job = updatedJob
+        if (job != null) cloudSyncListener?.onJobUpserted(job)
         if (target != null && job != null) {
             emitAlert(
                 target = target,
@@ -648,6 +947,8 @@ class LocalSalonStore(context: Context) {
             else acc.copy(
                 attendance = AttendanceState.PRESENT,
                 chair = ChairState.BUSY,
+                checkedInAtMs = if (acc.checkedInAtMs > 0L) acc.checkedInAtMs else nowMs,
+                vacationStartedAtMs = 0L,
                 lastTurnStartedAtMs = nowMs,
                 queueOrderMs = nowMs,
                 activeJobId = jobId,
@@ -666,6 +967,8 @@ class LocalSalonStore(context: Context) {
         }
         refreshCurrentUser()
         saveAll()
+        _jobs.value.firstOrNull { it.id == jobId }?.let { cloudSyncListener?.onJobUpserted(it) }
+        _accounts.value.firstOrNull { it.id == barber.id }?.let { cloudSyncListener?.onAccountUpserted(it) }
     }
 
     fun completeJob(
@@ -675,19 +978,34 @@ class LocalSalonStore(context: Context) {
         method: PayMethod,
         cashPaid: Long,
         cardPaid: Long,
-        vatPctOverride: Int? = null
+        vatPctOverride: Int? = null,
+        vatInclusiveOverride: Boolean? = null
     ): LocalLedgerEntry? {
         val nowMs = System.currentTimeMillis()
         val job = _jobs.value.firstOrNull { it.id == jobId } ?: return null
         val barber = _accounts.value.firstOrNull { it.id == job.assignedStaffId }
         val commPct = barber?.commissionPct ?: _config.value.defaultCommissionPct
         val cleanDiscount = discountAmount.coerceIn(0L, finalPrice)
-        // UAE VAT-inclusive pricing: customer pays (finalPrice - discount), and 5% VAT is extracted from it
-        val totalAmount = (finalPrice - cleanDiscount).coerceAtLeast(0L)
+        val baseAfterDiscount = (finalPrice - cleanDiscount).coerceAtLeast(0L)
         val vatPct = (vatPctOverride ?: _config.value.vatPct).coerceIn(0, 30)
-        val vatAmount = if (vatPct > 0 && totalAmount > 0L) {
-            Math.round(totalAmount.toDouble() - (totalAmount.toDouble() / (1.0 + vatPct / 100.0)))
-        } else 0L
+        val isVatInclusive = vatInclusiveOverride ?: _config.value.vatInclusive
+        val exactVat: Double
+        val exactTotal: Double
+        if (vatPct > 0 && baseAfterDiscount > 0L) {
+            if (isVatInclusive) {
+                val rawNet = baseAfterDiscount.toDouble() / (1.0 + vatPct.toDouble() / 100.0)
+                exactVat = Math.round((baseAfterDiscount.toDouble() - rawNet) * 100.0) / 100.0
+                exactTotal = baseAfterDiscount.toDouble()
+            } else {
+                exactVat = Math.round((baseAfterDiscount.toDouble() * vatPct.toDouble() / 100.0) * 100.0) / 100.0
+                exactTotal = Math.round((baseAfterDiscount.toDouble() + exactVat) * 100.0) / 100.0
+            }
+        } else {
+            exactVat = 0.0
+            exactTotal = baseAfterDiscount.toDouble()
+        }
+        val vatAmount = Math.round(exactVat)
+        val totalAmount = Math.round(exactTotal)
         // 60/40 Split (40% Staff / 60% Company) so Shop + Staff matches bill total cleanly
         val commAmt = (totalAmount * commPct) / 100L
         val invoiceNo = "INV-${_config.value.nextInvoiceNo}"
@@ -761,6 +1079,9 @@ class LocalSalonStore(context: Context) {
             discountAmount = cleanDiscount,
             vatPct = vatPct,
             vatAmount = vatAmount,
+            vatInclusive = isVatInclusive,
+            exactVatAmount = exactVat,
+            exactTotalAmount = exactTotal,
             cashPaid = finalCash,
             cardPaid = finalCard
         )
@@ -768,6 +1089,12 @@ class LocalSalonStore(context: Context) {
         _toast.value = if (isMl()) "ബിൽ ($invoiceNo) തയ്യാറായി" else "Invoice $invoiceNo ready"
         refreshCurrentUser()
         saveAll()
+        cloudSyncListener?.onInvoiceNoIncremented(_config.value.nextInvoiceNo)
+        _jobs.value.firstOrNull { it.id == jobId }?.let { cloudSyncListener?.onJobUpserted(it) }
+        if (barber != null) {
+            _accounts.value.firstOrNull { it.id == barber.id }?.let { cloudSyncListener?.onAccountUpserted(it) }
+        }
+        cloudSyncListener?.onLedgerUpserted(entry)
         return entry
     }
 
@@ -788,6 +1115,10 @@ class LocalSalonStore(context: Context) {
         }
         refreshCurrentUser()
         saveAll()
+        _jobs.value.firstOrNull { it.id == jobId }?.let { cloudSyncListener?.onJobUpserted(it) }
+        if (job.assignedStaffId.isNotEmpty()) {
+            _accounts.value.firstOrNull { it.id == job.assignedStaffId }?.let { cloudSyncListener?.onAccountUpserted(it) }
+        }
     }
 
     // --- ACCOUNTING ---
@@ -807,11 +1138,13 @@ class LocalSalonStore(context: Context) {
         )
         _ledger.value = listOf(entry) + _ledger.value
         saveLedger()
+        cloudSyncListener?.onLedgerUpserted(entry)
     }
 
     fun deleteLedgerEntry(id: String) {
         _ledger.value = _ledger.value.filterNot { it.id == id }
         saveLedger()
+        cloudSyncListener?.onLedgerDeleted(id)
     }
 
     // --- DAILY CASH DRAWER (ഗല്ല / CASH FLOW) ---
@@ -821,6 +1154,7 @@ class LocalSalonStore(context: Context) {
         val clean = amount.coerceAtLeast(0L)
         _openingCashMap.value = _openingCashMap.value.toMutableMap().apply { put(key, clean) }
         saveCashDrawer()
+        cloudSyncListener?.onOpeningCashChanged(key, clean)
         _toast.value = if (isMl()) "ഗല്ലയിലെ ആരംഭ തുക സേവ് ചെയ്തു" else "Opening drawer cash saved"
     }
 
@@ -836,6 +1170,7 @@ class LocalSalonStore(context: Context) {
         )
         _cashMovements.value = listOf(mv) + _cashMovements.value
         saveCashDrawer()
+        cloudSyncListener?.onCashMovementUpserted(mv)
         _toast.value = if (isMl()) {
             if (kind == CashMovementKind.IN) "ഗല്ലയിൽ തുക ചേർത്തു" else "ഗല്ലയിൽ നിന്ന് എടുത്തത് രേഖപ്പെടുത്തി"
         } else {
@@ -846,6 +1181,7 @@ class LocalSalonStore(context: Context) {
     fun deleteCashMovement(id: String) {
         _cashMovements.value = _cashMovements.value.filterNot { it.id == id }
         saveCashDrawer()
+        cloudSyncListener?.onCashMovementDeleted(id)
     }
 
     fun dailyCashSummary(dateKey: String): DailyCashSummary {
@@ -1005,6 +1341,7 @@ class LocalSalonStore(context: Context) {
             if (it.id == id) it.copy(acknowledged = true) else it
         }
         saveAlerts()
+        _alerts.value.firstOrNull { it.id == id }?.let { cloudSyncListener?.onAlertUpserted(it) }
     }
 
     private fun emitAlert(
@@ -1026,6 +1363,7 @@ class LocalSalonStore(context: Context) {
             messageMl = messageMl
         )
         _alerts.value = (listOf(alert) + _alerts.value).take(50)
+        cloudSyncListener?.onAlertUpserted(alert)
 
         val user = _currentUser.value
         val shouldNotify = user != null && (
@@ -1092,7 +1430,7 @@ class LocalSalonStore(context: Context) {
                 attendance = att,
                 chair = chair,
                 queueOrderMs = orderMs,
-                checkedInAtMs = nowMs - (180L - minsAgo / 2) * 60_000L,
+                checkedInAtMs = if (att == AttendanceState.ABSENT) 0L else nowMs - (minsAgo + 30L) * 60_000L,
                 lastTurnStartedAtMs = orderMs,
                 activeJobId = if (id == "u_vinod") "j_active_1" else "",
                 activeCustomerName = if (id == "u_vinod") "രാഹുൽ (Rahul)" else "",
@@ -1202,7 +1540,7 @@ class LocalSalonStore(context: Context) {
                 paymentMethod = PayMethod.SPLIT, dateKey = today, createdAtMs = nowMs - 110 * 60_000L,
                 invoiceNumber = "INV-1001", customerName = "Anoop", serviceNameEn = "Haircut",
                 serviceNameAr = "قص الشعر", serviceNameMl = "ഹെയർ കട്ട്", subtotalAmount = 35L,
-                discountAmount = 0L, vatPct = 5, vatAmount = 2L, cashPaid = 20L, cardPaid = 15L
+                discountAmount = 0L, vatPct = 5, vatAmount = 2L, vatInclusive = true, cashPaid = 20L, cardPaid = 15L
             ),
             LocalLedgerEntry(
                 id = "ld_2", kind = LedgerKind.INCOME, title = "Facial • Vivek", category = "Facial",
@@ -1210,7 +1548,7 @@ class LocalSalonStore(context: Context) {
                 paymentMethod = PayMethod.CARD, dateKey = today, createdAtMs = nowMs - 85 * 60_000L,
                 invoiceNumber = "INV-1002", customerName = "Vivek", serviceNameEn = "Facial",
                 serviceNameAr = "تنظيف البشرة", serviceNameMl = "ഫേഷ്യൽ", subtotalAmount = 120L,
-                discountAmount = 15L, vatPct = 5, vatAmount = 5L, cashPaid = 0L, cardPaid = 105L
+                discountAmount = 15L, vatPct = 5, vatAmount = 5L, vatInclusive = true, cashPaid = 0L, cardPaid = 105L
             ),
             LocalLedgerEntry(
                 id = "ld_3", kind = LedgerKind.INCOME, title = "Haircut & Beard • Naveen", category = "Haircut & Beard",
@@ -1218,7 +1556,7 @@ class LocalSalonStore(context: Context) {
                 paymentMethod = PayMethod.CASH, dateKey = today, createdAtMs = nowMs - 65 * 60_000L,
                 invoiceNumber = "INV-1003", customerName = "Naveen", serviceNameEn = "Haircut & Beard",
                 serviceNameAr = "قص الشعر واللحية", serviceNameMl = "കട്ട് & ബെയർഡ്", subtotalAmount = 50L,
-                discountAmount = 0L, vatPct = 5, vatAmount = 2L, cashPaid = 50L, cardPaid = 0L
+                discountAmount = 0L, vatPct = 5, vatAmount = 2L, vatInclusive = true, cashPaid = 50L, cardPaid = 0L
             ),
             LocalLedgerEntry("ld_4", LedgerKind.EXPENSE, "Hair Wax & Blades", "Products", 65L, "", "", 0L, PayMethod.CASH, today, nowMs - 40 * 60_000L)
         )
@@ -1290,12 +1628,17 @@ class LocalSalonStore(context: Context) {
             .put("salonAddressAr", c.salonAddressAr)
             .put("vatNumber", c.vatNumber)
             .put("vatPct", c.vatPct)
+            .put("vatInclusive", c.vatInclusive)
             .put("nextInvoiceNo", c.nextInvoiceNo)
             .put("defaultCommissionPct", c.defaultCommissionPct)
             .put("currencySymbol", c.currencySymbol)
             .put("language", c.language)
             .put("darkTheme", c.darkTheme)
             .put("notifyAllTurnsForAdmin", c.notifyAllTurnsForAdmin)
+            .put("geofenceEnabled", c.geofenceEnabled)
+            .put("shopLatitude", c.shopLatitude)
+            .put("shopLongitude", c.shopLongitude)
+            .put("geofenceRadiusMeters", c.geofenceRadiusMeters)
         prefs.edit().putString(KEY_CONFIG, obj.toString()).apply()
     }
 
@@ -1319,6 +1662,7 @@ class LocalSalonStore(context: Context) {
                     .put("checkedInAtMs", a.checkedInAtMs)
                     .put("lastTurnStartedAtMs", a.lastTurnStartedAtMs)
                     .put("breakStartedAtMs", a.breakStartedAtMs)
+                    .put("vacationStartedAtMs", a.vacationStartedAtMs)
                     .put("activeJobId", a.activeJobId)
                     .put("activeCustomerName", a.activeCustomerName)
                     .put("todayJobs", a.todayJobs)
@@ -1399,6 +1743,9 @@ class LocalSalonStore(context: Context) {
                     .put("discountAmount", l.discountAmount)
                     .put("vatPct", l.vatPct)
                     .put("vatAmount", l.vatAmount)
+                    .put("vatInclusive", l.vatInclusive)
+                    .put("exactVatAmount", l.exactVatAmount)
+                    .put("exactTotalAmount", l.exactTotalAmount)
                     .put("cashPaid", l.cashPaid)
                     .put("cardPaid", l.cardPaid)
             )
@@ -1487,18 +1834,24 @@ class LocalSalonStore(context: Context) {
                     salonAddressAr = o.optString("salonAddressAr", ""),
                     vatNumber = o.optString("vatNumber", ""),
                     vatPct = resolvedVat,
+                    vatInclusive = if (!prefs.getBoolean(KEY_VAT_EXCL_DEFAULT_V1, false)) false else o.optBoolean("vatInclusive", false),
                     nextInvoiceNo = o.optInt("nextInvoiceNo", 1004),
                     defaultCommissionPct = o.optInt("defaultCommissionPct", 40),
                     currencySymbol = resolvedCurr,
                     language = o.optString("language", "ml"),
                     darkTheme = o.optBoolean("darkTheme", false),
-                    notifyAllTurnsForAdmin = o.optBoolean("notifyAllTurnsForAdmin", true)
+                    notifyAllTurnsForAdmin = o.optBoolean("notifyAllTurnsForAdmin", true),
+                    geofenceEnabled = o.optBoolean("geofenceEnabled", false),
+                    shopLatitude = o.optDouble("shopLatitude", 0.0),
+                    shopLongitude = o.optDouble("shopLongitude", 0.0),
+                    geofenceRadiusMeters = o.optInt("geofenceRadiusMeters", 10)
                 )
-                if (!uaeMigrated || !oasisMigrated) {
+                if (!uaeMigrated || !oasisMigrated || !prefs.getBoolean(KEY_VAT_EXCL_DEFAULT_V1, false)) {
                     saveConfig()
                     prefs.edit()
                         .putBoolean(KEY_UAE_DEFAULTS_APPLIED, true)
                         .putBoolean(KEY_BRAND_OASIS_APPLIED, true)
+                        .putBoolean(KEY_VAT_EXCL_DEFAULT_V1, true)
                         .apply()
                 }
             }
@@ -1538,6 +1891,7 @@ class LocalSalonStore(context: Context) {
                     checkedInAtMs = o.optLong("checkedInAtMs", 0L),
                     lastTurnStartedAtMs = o.optLong("lastTurnStartedAtMs", 0L),
                     breakStartedAtMs = o.optLong("breakStartedAtMs", 0L),
+                    vacationStartedAtMs = o.optLong("vacationStartedAtMs", 0L),
                     activeJobId = o.optString("activeJobId", ""),
                     activeCustomerName = o.optString("activeCustomerName", ""),
                     todayJobs = o.optInt("todayJobs", 0),
@@ -1620,6 +1974,9 @@ class LocalSalonStore(context: Context) {
                         discountAmount = o.optLong("discountAmount", 0L),
                         vatPct = o.optInt("vatPct", 0),
                         vatAmount = o.optLong("vatAmount", 0L),
+                        vatInclusive = o.optBoolean("vatInclusive", true),
+                        exactVatAmount = o.optDouble("exactVatAmount", 0.0),
+                        exactTotalAmount = o.optDouble("exactTotalAmount", 0.0),
                         cashPaid = o.optLong("cashPaid", defaultCash),
                         cardPaid = o.optLong("cardPaid", defaultCard)
                     )
@@ -1690,6 +2047,12 @@ class LocalSalonStore(context: Context) {
 
     companion object {
         private const val KEY_SESSION_UID = "session_uid"
+        private const val KEY_SAVED_LOGIN_UID = "saved_login_uid"
+        private const val KEY_SAVED_TOKEN_BLOB = "saved_login_token_blob"
+        private const val KEY_SAVED_TOKEN_SALT = "saved_login_token_salt"
+        private const val KEY_SAVED_TOKEN_HASH = "saved_login_token_hash"
+        private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
+        private const val KEY_REMEMBER_ENABLED = "remember_login_enabled"
         private const val KEY_CONFIG = "config"
         private const val KEY_ACCOUNTS = "accounts"
         private const val KEY_SERVICES = "services"
@@ -1703,5 +2066,6 @@ class LocalSalonStore(context: Context) {
         private const val KEY_BRAND_OASIS_APPLIED = "brand_oasis_v1"
         private const val KEY_STAFF_LIST_OASIS_V1 = "staff_list_oasis_v1"
         private const val KEY_CABIN_DEFAULTS_V1 = "cabin_defaults_v1"
+        private const val KEY_VAT_EXCL_DEFAULT_V1 = "vat_excl_default_v1"
     }
 }

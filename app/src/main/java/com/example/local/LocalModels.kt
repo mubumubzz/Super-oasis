@@ -1,14 +1,14 @@
 package com.example.local
 
 enum class UserRole { ADMIN, STYLIST }
-enum class AttendanceState { PRESENT, BREAK, ABSENT }
+enum class AttendanceState { PRESENT, BREAK, ABSENT, VACATION }
 enum class ChairState { FREE, BUSY, OFF_DUTY }
 enum class JobType { WALK_IN, REGULAR, APPOINTMENT }
 enum class JobStatus { WAITING, IN_PROGRESS, COMPLETED, CANCELLED }
 enum class PayMethod { PENDING, CASH, CARD, SPLIT }
 enum class LedgerKind { INCOME, EXPENSE }
 enum class AlertKind { YOUR_TURN, REGULAR_ASSIGNED, JOB_DONE }
-enum class LeaveType { FULL_DAY, HALF_DAY, SICK, EMERGENCY }
+enum class LeaveType { FULL_DAY, HALF_DAY, SICK, EMERGENCY, VACATION }
 
 data class SalonConfig(
     val salonName: String = "Super Oasis Group",
@@ -18,13 +18,21 @@ data class SalonConfig(
     val salonAddressAr: String = "",
     val vatNumber: String = "",
     val vatPct: Int = 5,
+    val vatInclusive: Boolean = false,
     val nextInvoiceNo: Int = 1004,
     val defaultCommissionPct: Int = 40,
     val currencySymbol: String = "AED ",
     val language: String = "ml",
     val darkTheme: Boolean = false,
-    val notifyAllTurnsForAdmin: Boolean = true
-)
+    val notifyAllTurnsForAdmin: Boolean = true,
+    val geofenceEnabled: Boolean = false,
+    val shopLatitude: Double = 0.0,
+    val shopLongitude: Double = 0.0,
+    val geofenceRadiusMeters: Int = 10
+) {
+    val hasShopLocation: Boolean
+        get() = geofenceEnabled && (shopLatitude != 0.0 || shopLongitude != 0.0)
+}
 
 data class LocalAccount(
     val id: String,
@@ -42,6 +50,7 @@ data class LocalAccount(
     val checkedInAtMs: Long = 0L,
     val lastTurnStartedAtMs: Long = 0L,
     val breakStartedAtMs: Long = 0L,
+    val vacationStartedAtMs: Long = 0L,
     val activeJobId: String = "",
     val activeCustomerName: String = "",
     val todayJobs: Int = 0,
@@ -101,6 +110,9 @@ data class LocalLedgerEntry(
     val discountAmount: Long = 0L,
     val vatPct: Int = 0,
     val vatAmount: Long = 0L,
+    val vatInclusive: Boolean = false,
+    val exactVatAmount: Double = 0.0,
+    val exactTotalAmount: Double = 0.0,
     val cashPaid: Long = 0L,
     val cardPaid: Long = 0L
 )

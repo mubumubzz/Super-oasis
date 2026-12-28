@@ -104,6 +104,20 @@ fun resolvedStaffName(entry: LocalLedgerEntry): String =
 fun resolvedSalonNameEn(config: SalonConfig): String =
     cleanBillEnglishName(config.salonName, "Super Oasis Group")
 
+fun resolvedEntryVat(entry: LocalLedgerEntry): VatBreakdown {
+    val base = if (entry.subtotalAmount > 0L) {
+        (entry.subtotalAmount - entry.discountAmount).coerceAtLeast(0L)
+    } else {
+        entry.amount
+    }
+    return if (entry.exactTotalAmount > 0.0) {
+        val net = Math.round((entry.exactTotalAmount - entry.exactVatAmount) * 100.0) / 100.0
+        VatBreakdown(netExclVat = net, vatAmount = entry.exactVatAmount, grandTotal = entry.exactTotalAmount)
+    } else {
+        computeVatBreakdown(base, entry.vatPct, entry.vatInclusive)
+    }
+}
+
 fun buildReceiptText(entry: LocalLedgerEntry, config: SalonConfig): String {
     val inv = resolvedInvoiceNo(entry)
     val salonEn = resolvedSalonNameEn(config)
@@ -111,9 +125,8 @@ fun buildReceiptText(entry: LocalLedgerEntry, config: SalonConfig): String {
     val svcAr = resolvedServiceAr(entry)
     val customer = resolvedCustomerName(entry)
     val stylist = resolvedStaffName(entry)
-    val totalGross = entry.amount
-    val subtotalBeforeDiscount = if (entry.subtotalAmount > 0L) entry.subtotalAmount else totalGross + entry.discountAmount
-    val (netExclVat, vatExact) = vatInclusiveBreakdown(totalGross, entry.vatPct)
+    val vatInfo = resolvedEntryVat(entry)
+    val subtotalBeforeDiscount = if (entry.subtotalAmount > 0L) entry.subtotalAmount else Math.round(vatInfo.netExclVat) + entry.discountAmount
     val pay = payMethodBi(entry.paymentMethod)
     val heading = if (entry.vatPct > 0) {
         "TAX INVOICE | فاتورة ضريبية"
@@ -138,17 +151,25 @@ fun buildReceiptText(entry: LocalLedgerEntry, config: SalonConfig): String {
         appendLine("Service / الخدمة:")
         appendLine("$svcEn • $svcAr")
         appendLine("────────────────────────")
-        val amtLabel = if (entry.vatPct > 0) "Amount (Incl. VAT) / المبلغ شامل الضريبة" else "Amount / المبلغ"
+        val amtLabel = when {
+            entry.vatPct <= 0 -> "Amount / المبلغ"
+            entry.vatInclusive -> "Amount (Incl. VAT) / المبلغ شامل الضريبة"
+            else -> "Subtotal (Excl. VAT) / المبلغ قبل الضريبة"
+        }
         appendLine("$amtLabel: ${formatCurrencyDecimal(subtotalBeforeDiscount.toDouble(), config.currencySymbol)}")
         if (entry.discountAmount > 0L) {
             appendLine("Discount / الخصم: -${formatCurrencyDecimal(entry.discountAmount.toDouble(), config.currencySymbol)}")
         }
         if (entry.vatPct > 0) {
-            appendLine("Net (Excl. VAT) / المبلغ قبل الضريبة: ${formatCurrencyDecimal(netExclVat, config.currencySymbol)}")
-            appendLine("VAT (${entry.vatPct}% Incl.) / ضريبة القيمة المضافة ${entry.vatPct}%: ${formatCurrencyDecimal(vatExact, config.currencySymbol)}")
+            if (entry.vatInclusive || entry.discountAmount > 0L) {
+                appendLine("Net (Excl. VAT) / الصافي قبل الضريبة: ${formatCurrencyDecimal(vatInfo.netExclVat, config.currencySymbol)}")
+            }
+            val vatModeEn = if (entry.vatInclusive) "Incl." else "Excl."
+            val vatPrefix = if (entry.vatInclusive) "" else "+"
+            appendLine("VAT (${entry.vatPct}% $vatModeEn) / ضريبة القيمة المضافة ${entry.vatPct}%: $vatPrefix${formatCurrencyDecimal(vatInfo.vatAmount, config.currencySymbol)}")
         }
         val totalLabel = if (entry.vatPct > 0) "TOTAL (Incl. VAT) / الإجمالي شامل الضريبة" else "TOTAL / الإجمالي"
-        appendLine("$totalLabel: ${formatCurrencyDecimal(totalGross.toDouble(), config.currencySymbol)}")
+        appendLine("$totalLabel: ${formatCurrencyDecimal(vatInfo.grandTotal, config.currencySymbol)}")
         appendLine("Payment / طريقة الدفع: ${pay.en} / ${pay.ar}")
         if (entry.paymentMethod == PayMethod.SPLIT) {
             appendLine("  • Cash / نقدي: ${formatCurrencyDecimal(entry.cashPaid.toDouble(), config.currencySymbol)}")
@@ -179,9 +200,8 @@ fun renderReceiptBitmap(context: Context, entry: LocalLedgerEntry, config: Salon
     val svcAr = resolvedServiceAr(entry)
     val customer = resolvedCustomerName(entry)
     val stylist = resolvedStaffName(entry)
-    val totalGross = entry.amount
-    val subtotalBeforeDiscount = if (entry.subtotalAmount > 0L) entry.subtotalAmount else totalGross + entry.discountAmount
-    val (netExclVat, vatExact) = vatInclusiveBreakdown(totalGross, entry.vatPct)
+    val vatInfo = resolvedEntryVat(entry)
+    val subtotalBeforeDiscount = if (entry.subtotalAmount > 0L) entry.subtotalAmount else Math.round(vatInfo.netExclVat) + entry.discountAmount
     val pay = payMethodBi(entry.paymentMethod)
     val headingEn = if (entry.vatPct > 0) "TAX INVOICE" else "CUSTOMER BILL"
     val headingAr = if (entry.vatPct > 0) "فاتورة ضريبية" else "فاتورة العميل"
@@ -360,8 +380,16 @@ fun renderReceiptBitmap(context: Context, entry: LocalLedgerEntry, config: Salon
 
     y += 36f
     drawBiRow(
-        if (entry.vatPct > 0) "Amount (Incl. VAT)" else "Amount",
-        if (entry.vatPct > 0) "المبلغ شامل الضريبة" else "المبلغ",
+        when {
+            entry.vatPct <= 0 -> "Amount"
+            entry.vatInclusive -> "Amount (Incl. VAT)"
+            else -> "Subtotal (Excl. VAT)"
+        },
+        when {
+            entry.vatPct <= 0 -> "المبلغ"
+            entry.vatInclusive -> "المبلغ شامل الضريبة"
+            else -> "المبلغ قبل الضريبة"
+        },
         formatCurrencyDecimal(subtotalBeforeDiscount.toDouble(), config.currencySymbol),
         color = muted
     )
@@ -375,18 +403,22 @@ fun renderReceiptBitmap(context: Context, entry: LocalLedgerEntry, config: Salon
         )
     }
     if (entry.vatPct > 0) {
+        if (entry.vatInclusive || entry.discountAmount > 0L) {
+            y += 36f
+            drawBiRow(
+                "Net (Excl. VAT)",
+                "الصافي قبل الضريبة",
+                formatCurrencyDecimal(vatInfo.netExclVat, config.currencySymbol),
+                color = muted
+            )
+        }
+        val vatModeEn = if (entry.vatInclusive) "Incl." else "Excl."
+        val vatPrefix = if (entry.vatInclusive) "" else "+"
         y += 36f
         drawBiRow(
-            "Net (Excl. VAT)",
-            "المبلغ قبل الضريبة",
-            formatCurrencyDecimal(netExclVat, config.currencySymbol),
-            color = muted
-        )
-        y += 36f
-        drawBiRow(
-            "VAT (${entry.vatPct}% Incl.)",
+            "VAT (${entry.vatPct}% $vatModeEn)",
             "ضريبة القيمة المضافة ${entry.vatPct}%",
-            formatCurrencyDecimal(vatExact, config.currencySymbol),
+            "$vatPrefix${formatCurrencyDecimal(vatInfo.vatAmount, config.currencySymbol)}",
             color = muted
         )
     }
@@ -409,7 +441,7 @@ fun renderReceiptBitmap(context: Context, entry: LocalLedgerEntry, config: Salon
     rightPaint.typeface = Typeface.create(latinFont, Typeface.BOLD)
     rightPaint.textSize = 30f
     rightPaint.color = red
-    canvas.drawText(formatCurrencyDecimal(totalGross.toDouble(), config.currencySymbol), width - pad, y + 4f, rightPaint)
+    canvas.drawText(formatCurrencyDecimal(vatInfo.grandTotal, config.currencySymbol), width - pad, y + 4f, rightPaint)
 
     y += 28f
     rightPaint.typeface = Typeface.create(arabicFont, Typeface.BOLD)

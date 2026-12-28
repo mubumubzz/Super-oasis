@@ -1,220 +1,256 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Private user account profile storing active salon, linked staff ID, language preference, and email.",
+    "Shop": {
+      "title": "Shop",
+      "description": "Main Super Oasis shop configuration, GPS geofence settings, and approved member lists.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
-        "displayName": { "type": "string", "description": "Staff or owner display name." },
-        "email": { "type": "string", "description": "Private Google account email." },
-        "activeSalonId": { "type": "string", "description": "Currently selected salon ID." },
-        "linkedStaffId": { "type": "string", "description": "Staff profile ID linked to this phone for targeted notifications." },
-        "language": { "type": "string", "enum": ["ml", "en"], "description": "Preferred UI language." },
-        "notifyAllTurns": { "type": "boolean", "description": "Reception mode toggle to receive alerts for every turn." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the shop owner." },
+        "memberUids": { "type": "array", "description": "Bounded list (max 30) of authorized Firebase UIDs." },
+        "memberEmails": { "type": "array", "description": "Bounded list (max 30) of lowercase Google emails approved by Admin to join." },
+        "salonName": { "type": "string" },
+        "salonNameAr": { "type": "string" },
+        "salonPhone": { "type": "string" },
+        "salonAddressEn": { "type": "string" },
+        "salonAddressAr": { "type": "string" },
+        "vatNumber": { "type": "string" },
+        "vatPct": { "type": "integer" },
+        "vatInclusive": { "type": "boolean" },
+        "nextInvoiceNo": { "type": "integer" },
+        "defaultCommissionPct": { "type": "integer" },
+        "currencySymbol": { "type": "string" },
+        "notifyAllTurnsForAdmin": { "type": "boolean" },
+        "geofenceEnabled": { "type": "boolean" },
+        "shopLatitude": { "type": "number" },
+        "shopLongitude": { "type": "number" },
+        "geofenceRadiusMeters": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp() on create." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Set via FieldValue.serverTimestamp() on write." }
       },
-      "required": ["userId", "displayName", "language", "createdAt", "updatedAt"]
+      "required": ["ownerUid", "memberUids", "memberEmails", "salonName", "vatPct", "vatInclusive", "nextInvoiceNo", "createdAt", "updatedAt"]
     },
-    "SalonCode": {
-      "title": "SalonCode",
-      "description": "Lookup document mapping a salon join code to its salon ID and owner UID without exposing member data.",
+    "Account": {
+      "title": "Account",
+      "description": "Salon staff or admin account with salted password hash, attendance state, cabin, queue order, and daily totals.",
       "type": "object",
       "properties": {
-        "salonId": { "type": "string", "description": "Target salon document ID." },
-        "salonName": { "type": "string", "description": "Display name of the salon." },
-        "ownerId": { "type": "string", "description": "Owner Firebase Auth UID." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
-      },
-      "required": ["salonId", "salonName", "ownerId", "createdAt"]
-    },
-    "Salon": {
-      "title": "Salon",
-      "description": "Shared salon workspace metadata and access control list.",
-      "type": "object",
-      "properties": {
-        "name": { "type": "string", "description": "Salon display name." },
-        "ownerId": { "type": "string", "description": "Creator Firebase Auth UID." },
-        "joinCode": { "type": "string", "description": "Uppercase code used by staff phones to request access." },
-        "memberUids": { "type": "array", "description": "Bounded list (max 30) of approved member UIDs." },
-        "defaultCommissionPct": { "type": "integer", "description": "Default staff commission percentage (0-100)." },
-        "currencySymbol": { "type": "string", "description": "Currency symbol, e.g. ₹." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
-      },
-      "required": ["name", "ownerId", "joinCode", "memberUids", "defaultCommissionPct", "currencySymbol", "createdAt", "updatedAt"]
-    },
-    "JoinRequest": {
-      "title": "JoinRequest",
-      "description": "Pending request from a staff member's phone to join the salon workspace.",
-      "type": "object",
-      "properties": {
-        "requestUid": { "type": "string", "description": "Requester Firebase Auth UID." },
-        "salonId": { "type": "string", "description": "Target salon ID." },
-        "ownerId": { "type": "string", "description": "Salon owner UID." },
-        "memberUids": { "type": "array", "description": "Array containing [ownerId, requestUid]." },
-        "displayName": { "type": "string", "description": "Requester name shown to owner." },
-        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
-      },
-      "required": ["requestUid", "salonId", "ownerId", "memberUids", "displayName", "status", "createdAt", "updatedAt"]
-    },
-    "StaffMember": {
-      "title": "StaffMember",
-      "description": "Barber/stylist profile tracking attendance, rotating priority timestamp, chair status, and daily earnings.",
-      "type": "object",
-      "properties": {
-        "salonId": { "type": "string" },
-        "ownerId": { "type": "string" },
+        "ownerUid": { "type": "string" },
         "memberUids": { "type": "array" },
-        "linkedUserId": { "type": "string" },
-        "name": { "type": "string" },
-        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "STYLIST"] },
+        "username": { "type": "string" },
+        "passwordSalt": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "STYLIST"] },
+        "displayName": { "type": "string" },
         "specialty": { "type": "string" },
+        "cabinNumber": { "type": "string" },
         "commissionPct": { "type": "integer" },
-        "attendanceStatus": { "type": "string", "enum": ["PRESENT", "ABSENT", "BREAK"] },
-        "chairStatus": { "type": "string", "enum": ["FREE", "BUSY", "OFF_DUTY"] },
-        "queueOrderMs": { "type": "integer", "description": "Epoch ms controlling FIFO rotating turn priority." },
-        "checkedInAt": { "type": "string", "format": "date-time" },
-        "lastTurnStartedAt": { "type": "string", "format": "date-time" },
-        "activeBookingId": { "type": "string" },
+        "attendance": { "type": "string", "enum": ["PRESENT", "BREAK", "ABSENT", "VACATION"] },
+        "chair": { "type": "string", "enum": ["FREE", "BUSY", "OFF_DUTY"] },
+        "queueOrderMs": { "type": "integer" },
+        "checkedInAtMs": { "type": "integer" },
+        "lastTurnStartedAtMs": { "type": "integer" },
+        "breakStartedAtMs": { "type": "integer" },
+        "vacationStartedAtMs": { "type": "integer" },
+        "activeJobId": { "type": "string" },
         "activeCustomerName": { "type": "string" },
-        "todayJobCount": { "type": "integer" },
+        "todayJobs": { "type": "integer" },
         "todayRevenue": { "type": "integer" },
         "todayCommission": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["salonId", "ownerId", "memberUids", "name", "role", "commissionPct", "attendanceStatus", "chairStatus", "queueOrderMs", "todayJobCount", "todayRevenue", "todayCommission", "createdAt", "updatedAt"]
+      "required": ["ownerUid", "memberUids", "username", "passwordSalt", "passwordHash", "role", "displayName", "attendance", "chair", "createdAt", "updatedAt"]
     },
-    "SalonService": {
-      "title": "SalonService",
-      "description": "Service catalog item with Malayalam/English labels, price, and duration.",
+    "Service": {
+      "title": "Service",
+      "description": "Salon service menu item with English, Malayalam, and Arabic labels.",
       "type": "object",
       "properties": {
-        "salonId": { "type": "string" },
-        "ownerId": { "type": "string" },
+        "ownerUid": { "type": "string" },
         "memberUids": { "type": "array" },
-        "name": { "type": "string" },
+        "nameEn": { "type": "string" },
         "nameMl": { "type": "string" },
+        "nameAr": { "type": "string" },
         "price": { "type": "integer" },
         "durationMin": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["salonId", "ownerId", "memberUids", "name", "price", "durationMin", "createdAt", "updatedAt"]
+      "required": ["ownerUid", "memberUids", "nameEn", "price", "durationMin", "createdAt", "updatedAt"]
     },
-    "Booking": {
-      "title": "Booking",
-      "description": "Walk-in, regular customer override, or scheduled appointment entry.",
+    "Job": {
+      "title": "Job",
+      "description": "Active, waiting, completed, or appointment salon job.",
       "type": "object",
       "properties": {
-        "salonId": { "type": "string" },
-        "ownerId": { "type": "string" },
+        "ownerUid": { "type": "string" },
         "memberUids": { "type": "array" },
         "customerName": { "type": "string" },
-        "customerNote": { "type": "string" },
+        "note": { "type": "string" },
         "serviceName": { "type": "string" },
+        "serviceNameAr": { "type": "string" },
+        "serviceNameMl": { "type": "string" },
         "price": { "type": "integer" },
-        "bookingType": { "type": "string", "enum": ["WALK_IN", "REGULAR", "APPOINTMENT"] },
+        "type": { "type": "string", "enum": ["WALK_IN", "REGULAR", "APPOINTMENT"] },
+        "status": { "type": "string", "enum": ["WAITING", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
+        "paymentMethod": { "type": "string", "enum": ["PENDING", "CASH", "CARD", "SPLIT"] },
         "assignedStaffId": { "type": "string" },
         "assignedStaffName": { "type": "string" },
-        "assignedStaffUserId": { "type": "string" },
         "requestedStaffId": { "type": "string" },
-        "status": { "type": "string", "enum": ["WAITING", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
-        "paymentMethod": { "type": "string", "enum": ["PENDING", "CASH", "UPI", "CARD"] },
         "scheduledTimeLabel": { "type": "string" },
-        "startedAt": { "type": "string", "format": "date-time" },
-        "completedAt": { "type": "string", "format": "date-time" },
+        "scheduledDateKey": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "startedAtMs": { "type": "integer" },
+        "completedAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["salonId", "ownerId", "memberUids", "customerName", "serviceName", "price", "bookingType", "status", "paymentMethod", "createdAt", "updatedAt"]
+      "required": ["ownerUid", "memberUids", "customerName", "serviceName", "price", "type", "status", "paymentMethod", "createdAt", "updatedAt"]
     },
     "LedgerEntry": {
       "title": "LedgerEntry",
-      "description": "Accounting entry for completed service revenue or salon expense.",
+      "description": "Income invoice or expense entry in the shop ledger.",
       "type": "object",
       "properties": {
-        "salonId": { "type": "string" },
-        "ownerId": { "type": "string" },
+        "ownerUid": { "type": "string" },
         "memberUids": { "type": "array" },
-        "entryType": { "type": "string", "enum": ["SERVICE_INCOME", "EXPENSE"] },
+        "kind": { "type": "string", "enum": ["INCOME", "EXPENSE"] },
         "title": { "type": "string" },
         "category": { "type": "string" },
         "amount": { "type": "integer" },
         "staffId": { "type": "string" },
         "staffName": { "type": "string" },
         "commissionAmount": { "type": "integer" },
-        "bookingId": { "type": "string" },
-        "paymentMethod": { "type": "string", "enum": ["CASH", "UPI", "CARD"] },
+        "paymentMethod": { "type": "string", "enum": ["PENDING", "CASH", "CARD", "SPLIT"] },
         "dateKey": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "invoiceNumber": { "type": "string" },
+        "customerName": { "type": "string" },
+        "serviceNameEn": { "type": "string" },
+        "serviceNameAr": { "type": "string" },
+        "serviceNameMl": { "type": "string" },
+        "subtotalAmount": { "type": "integer" },
+        "discountAmount": { "type": "integer" },
+        "vatPct": { "type": "integer" },
+        "vatAmount": { "type": "integer" },
+        "vatInclusive": { "type": "boolean" },
+        "exactVatAmount": { "type": "number" },
+        "exactTotalAmount": { "type": "number" },
+        "cashPaid": { "type": "integer" },
+        "cardPaid": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["salonId", "ownerId", "memberUids", "entryType", "title", "category", "amount", "commissionAmount", "paymentMethod", "dateKey", "createdAt", "updatedAt"]
+      "required": ["ownerUid", "memberUids", "kind", "title", "category", "amount", "paymentMethod", "dateKey", "createdAt", "updatedAt"]
     },
-    "TurnNotification": {
-      "title": "TurnNotification",
-      "description": "Targeted notification alert delivered to a specific staff member's phone.",
+    "Alert": {
+      "title": "Alert",
+      "description": "Turn or booking notification alert.",
       "type": "object",
       "properties": {
-        "salonId": { "type": "string" },
-        "ownerId": { "type": "string" },
+        "ownerUid": { "type": "string" },
         "memberUids": { "type": "array" },
         "targetStaffId": { "type": "string" },
         "targetStaffName": { "type": "string" },
-        "targetUserId": { "type": "string" },
-        "eventType": { "type": "string", "enum": ["YOUR_TURN", "REGULAR_ASSIGNED", "JOB_COMPLETED", "QUEUE_SHIFTED"] },
-        "title": { "type": "string" },
-        "message": { "type": "string" },
+        "kind": { "type": "string", "enum": ["YOUR_TURN", "REGULAR_ASSIGNED", "JOB_DONE"] },
+        "titleEn": { "type": "string" },
+        "messageEn": { "type": "string" },
         "titleMl": { "type": "string" },
         "messageMl": { "type": "string" },
         "acknowledged": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["salonId", "ownerId", "memberUids", "targetStaffId", "targetStaffName", "eventType", "title", "message", "acknowledged", "createdAt", "updatedAt"]
+      "required": ["ownerUid", "memberUids", "targetStaffId", "kind", "titleEn", "acknowledged", "createdAt", "updatedAt"]
+    },
+    "LeaveRecord": {
+      "title": "LeaveRecord",
+      "description": "Staff leave or vacation history entry.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "staffId": { "type": "string" },
+        "staffName": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "leaveType": { "type": "string", "enum": ["FULL_DAY", "HALF_DAY", "SICK", "EMERGENCY", "VACATION"] },
+        "reason": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "memberUids", "staffId", "dateKey", "leaveType", "createdAt", "updatedAt"]
+    },
+    "CashMovement": {
+      "title": "CashMovement",
+      "description": "Manual cash drawer IN/OUT movement.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "dateKey": { "type": "string" },
+        "kind": { "type": "string", "enum": ["IN", "OUT"] },
+        "amount": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "memberUids", "dateKey", "kind", "amount", "createdAt", "updatedAt"]
+    },
+    "OpeningCash": {
+      "title": "OpeningCash",
+      "description": "Opening drawer cash balance for a specific date.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "dateKey": { "type": "string" },
+        "amount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "memberUids", "dateKey", "amount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile with active salon pointer and email."
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Main synced shop configuration and approved member list."
     },
-    "/salon_codes/{code}": {
-      "schema": { "$ref": "#/entities/SalonCode" },
-      "description": "Join code lookup document for discovering a salon ID."
+    "/shops/{shopId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/Account" },
+      "description": "Staff accounts, attendance, queue order, and daily totals."
     },
-    "/salons/{salonId}": {
-      "schema": { "$ref": "#/entities/Salon" },
-      "description": "Shared salon configuration and memberUids list."
+    "/shops/{shopId}/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/Service" },
+      "description": "Service menu items and pricing."
     },
-    "/salons/{salonId}/join_requests/{requestUid}": {
-      "schema": { "$ref": "#/entities/JoinRequest" },
-      "description": "Staff requests to join the salon workspace."
+    "/shops/{shopId}/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/Job" },
+      "description": "Walk-in, regular, and scheduled appointment jobs."
     },
-    "/salons/{salonId}/staff/{staffId}": {
-      "schema": { "$ref": "#/entities/StaffMember" },
-      "description": "Barber/stylist roster with attendance and rotating priority order."
-    },
-    "/salons/{salonId}/services/{serviceId}": {
-      "schema": { "$ref": "#/entities/SalonService" },
-      "description": "Salon service menu and pricing."
-    },
-    "/salons/{salonId}/bookings/{bookingId}": {
-      "schema": { "$ref": "#/entities/Booking" },
-      "description": "Walk-in queue, regular customer overrides, and appointments."
-    },
-    "/salons/{salonId}/ledger/{entryId}": {
+    "/shops/{shopId}/ledger/{entryId}": {
       "schema": { "$ref": "#/entities/LedgerEntry" },
-      "description": "Daily revenue and expense accounting ledger."
+      "description": "Income invoices and shop expenses."
     },
-    "/salons/{salonId}/notifications/{notifId}": {
-      "schema": { "$ref": "#/entities/TurnNotification" },
-      "description": "Targeted per-barber turn notifications."
+    "/shops/{shopId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/Alert" },
+      "description": "Staff turn alerts and notifications."
+    },
+    "/shops/{shopId}/leaves/{leaveId}": {
+      "schema": { "$ref": "#/entities/LeaveRecord" },
+      "description": "Staff leave and vacation log records."
+    },
+    "/shops/{shopId}/cash_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/CashMovement" },
+      "description": "Manual cash drawer IN/OUT movements."
+    },
+    "/shops/{shopId}/opening_cash/{dateKey}": {
+      "schema": { "$ref": "#/entities/OpeningCash" },
+      "description": "Opening drawer cash balance per date."
     }
   }
 }

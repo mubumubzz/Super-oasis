@@ -29,6 +29,9 @@ val TerracottaRoseLight = Color(0xFFFFE4E6)
 val ChampagneGold = Color(0xFFD97706)
 val ChampagneGoldSoft = Color(0xFFFEF3C7)
 
+// Vacation / Long-Leave Status
+val VacationBlue = Color(0xFF0284C7)
+
 // Light Theme Canvas & Frost Glass Surfaces
 val LinenBackground = Color(0xFFF1F3F9)     // Cool Pearl Mist backdrop (lets white liquid glass pop!)
 val CreamSurface = Color(0xFFFFFFFF)        // Pure Crystal base

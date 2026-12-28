@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
@@ -377,20 +378,23 @@ fun CompleteJobBillDialog(
         method: PayMethod,
         cashPaid: Long,
         cardPaid: Long,
-        vatPct: Int
+        vatPct: Int,
+        vatInclusive: Boolean
     ) -> Unit
 ) {
     var priceText by remember { mutableStateOf(job.price.toString()) }
     var discountText by remember { mutableStateOf("0") }
     var vatText by remember { mutableStateOf(config.vatPct.toString()) }
+    var vatInclusive by remember { mutableStateOf(config.vatInclusive) }
     var method by remember { mutableStateOf(PayMethod.CASH) }
     var splitCashText by remember { mutableStateOf((job.price / 2L).toString()) }
 
     val subtotal = priceText.toLongOrNull() ?: 0L
     val discount = (discountText.toLongOrNull() ?: 0L).coerceIn(0L, subtotal)
-    val total = (subtotal - discount).coerceAtLeast(0L)
+    val baseAfterDiscount = (subtotal - discount).coerceAtLeast(0L)
     val vatPct = (vatText.toIntOrNull() ?: 0).coerceIn(0, 30)
-    val (netExclVat, vatExact) = vatInclusiveBreakdown(total, vatPct)
+    val vatBreakdown = computeVatBreakdown(baseAfterDiscount, vatPct, vatInclusive)
+    val total = Math.round(vatBreakdown.grandTotal)
     val splitCash = (splitCashText.toLongOrNull() ?: 0L).coerceIn(0L, total)
     val splitCard = (total - splitCash).coerceAtLeast(0L)
     val commPct = staff?.commissionPct ?: config.defaultCommissionPct
@@ -428,15 +432,77 @@ fun CompleteJobBillDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Prominent Amount Paid / Charge input (EN / AR only — zero Malayalam on bill)
+                OutlinedTextField(
+                    value = priceText,
+                    onValueChange = {
+                        priceText = it.filter { ch -> ch.isDigit() }
+                        if (method == PayMethod.SPLIT) {
+                            val newSub = priceText.toLongOrNull() ?: 0L
+                            val newTot = (newSub - (discountText.toLongOrNull() ?: 0L).coerceIn(0L, newSub)).coerceAtLeast(0L)
+                            splitCashText = (newTot / 2L).toString()
+                        }
+                    },
+                    label = {
+                        Text(
+                            if (vatInclusive) {
+                                "Enter Amount (${config.currencySymbol.trim()} Incl. VAT) / أدخل المبلغ"
+                            } else {
+                                "Enter Amount (${config.currencySymbol.trim()} Excl. VAT) / أدخل المبلغ"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = ArabicFontFamily)
+                        )
+                    },
+                    placeholder = { Text("0") },
+                    prefix = {
+                        Text(
+                            config.currencySymbol,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = BurnishedBrass
+                        )
+                    },
+                    trailingIcon = {
+                        if (priceText.isNotEmpty()) {
+                            IconButton(onClick = { priceText = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear amount", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    textStyle = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("bill_subtotal_input")
+                )
+
+                // Quick amount chips for fast checkout
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(20L, 25L, 35L, 50L, 75L, 100L, 120L, 150L).forEach { quickAmt ->
+                        FilterChip(
+                            selected = subtotal == quickAmt,
+                            onClick = {
+                                priceText = quickAmt.toString()
+                                if (method == PayMethod.SPLIT) {
+                                    val newTot = (quickAmt - discount.coerceIn(0L, quickAmt)).coerceAtLeast(0L)
+                                    splitCashText = (newTot / 2L).toString()
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = "$quickAmt",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        )
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { priceText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Price Incl. VAT (${config.currencySymbol.trim()})") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1.25f).testTag("bill_subtotal_input")
-                    )
                     OutlinedTextField(
                         value = discountText,
                         onValueChange = { discountText = it.filter { ch -> ch.isDigit() } },
@@ -445,16 +511,55 @@ fun CompleteJobBillDialog(
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("bill_discount_input")
                     )
+                    OutlinedTextField(
+                        value = vatText,
+                        onValueChange = { vatText = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("VAT % / الضريبة %", style = MaterialTheme.typography.labelSmall.copy(fontFamily = ArabicFontFamily)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
 
-                OutlinedTextField(
-                    value = vatText,
-                    onValueChange = { vatText = it.filter { ch -> ch.isDigit() }.take(2) },
-                    label = { Text("VAT % Included / شامل الضريبة (%)", style = MaterialTheme.typography.bodySmall.copy(fontFamily = ArabicFontFamily)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // VAT Mode selector: Exclude VAT (default) vs Include VAT
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !vatInclusive,
+                        onClick = {
+                            vatInclusive = false
+                            if (method == PayMethod.SPLIT) {
+                                val nextTot = Math.round(computeVatBreakdown(baseAfterDiscount, vatPct, false).grandTotal)
+                                splitCashText = (nextTot / 2L).toString()
+                            }
+                        },
+                        label = {
+                            Text(
+                                "Exclude VAT (+$vatPct%)\nغير شامل الضريبة",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = ArabicFontFamily),
+                                textAlign = TextAlign.Center
+                            )
+                        },
+                        modifier = Modifier.weight(1f).testTag("bill_vat_exclude_chip")
+                    )
+                    FilterChip(
+                        selected = vatInclusive,
+                        onClick = {
+                            vatInclusive = true
+                            if (method == PayMethod.SPLIT) {
+                                val nextTot = Math.round(computeVatBreakdown(baseAfterDiscount, vatPct, true).grandTotal)
+                                splitCashText = (nextTot / 2L).toString()
+                            }
+                        },
+                        label = {
+                            Text(
+                                "Include VAT\nشامل الضريبة",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = ArabicFontFamily),
+                                textAlign = TextAlign.Center
+                            )
+                        },
+                        modifier = Modifier.weight(1f).testTag("bill_vat_include_chip")
+                    )
+                }
 
                 Text("Payment / الدفع", style = MaterialTheme.typography.labelLarge.copy(fontFamily = ArabicFontFamily))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -513,7 +618,11 @@ fun CompleteJobBillDialog(
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
-                                if (vatPct > 0) "Amount (Incl. VAT):" else "Amount:",
+                                when {
+                                    vatPct <= 0 -> "Amount:"
+                                    vatInclusive -> "Amount (Incl. VAT):"
+                                    else -> "Subtotal (Excl. VAT):"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -530,13 +639,17 @@ fun CompleteJobBillDialog(
                             }
                         }
                         if (vatPct > 0) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Net (Excl. VAT) / قبل الضريبة:", style = MaterialTheme.typography.bodySmall.copy(fontFamily = ArabicFontFamily), color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                Text(formatCurrencyDecimal(netExclVat, config.currencySymbol), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            if (vatInclusive || discount > 0L) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Net (Excl. VAT) / قبل الضريبة:", style = MaterialTheme.typography.bodySmall.copy(fontFamily = ArabicFontFamily), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    Text(formatCurrencyDecimal(vatBreakdown.netExclVat, config.currencySymbol), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("VAT ($vatPct% Incl.) / الضريبة:", style = MaterialTheme.typography.bodySmall.copy(fontFamily = ArabicFontFamily), color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                Text(formatCurrencyDecimal(vatExact, config.currencySymbol), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                val modeEn = if (vatInclusive) "Incl." else "Excl."
+                                val pref = if (vatInclusive) "" else "+"
+                                Text("VAT ($vatPct% $modeEn) / الضريبة:", style = MaterialTheme.typography.bodySmall.copy(fontFamily = ArabicFontFamily), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Text("$pref${formatCurrencyDecimal(vatBreakdown.vatAmount, config.currencySymbol)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
@@ -546,7 +659,7 @@ fun CompleteJobBillDialog(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, fontFamily = ArabicFontFamily),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            Text(formatCurrencyDecimal(total.toDouble(), config.currencySymbol), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
+                            Text(formatCurrencyDecimal(vatBreakdown.grandTotal, config.currencySymbol), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.primary)
                         }
                         Text(
                             "Shop (${100 - commPct}%): ${formatCurrencyDecimal(companyAmt.toDouble(), config.currencySymbol)}  •  Staff ($commPct%): ${formatCurrencyDecimal(commAmt.toDouble(), config.currencySymbol)}",
@@ -572,8 +685,9 @@ fun CompleteJobBillDialog(
                         PayMethod.SPLIT -> splitCard
                         PayMethod.PENDING -> 0L
                     }
-                    onConfirm(subtotal, discount, method, finalCash, finalCard, vatPct)
+                    onConfirm(subtotal, discount, method, finalCash, finalCard, vatPct, vatInclusive)
                 },
+                enabled = subtotal > 0L,
                 colors = ButtonDefaults.buttonColors(containerColor = BurnishedBrass, contentColor = Color.White),
                 modifier = Modifier.height(48.dp).testTag("confirm_complete_bill_button")
             ) {
@@ -602,9 +716,8 @@ fun ReceiptPreviewDialog(
     val svcAr = resolvedServiceAr(entry)
     val customer = resolvedCustomerName(entry)
     val stylist = resolvedStaffName(entry)
-    val totalGross = entry.amount
-    val subtotalBeforeDiscount = if (entry.subtotalAmount > 0L) entry.subtotalAmount else totalGross + entry.discountAmount
-    val (netExclVat, vatExact) = vatInclusiveBreakdown(totalGross, entry.vatPct)
+    val vatInfo = resolvedEntryVat(entry)
+    val subtotalBeforeDiscount = if (entry.subtotalAmount > 0L) entry.subtotalAmount else Math.round(vatInfo.netExclVat) + entry.discountAmount
     val pay = payMethodBi(entry.paymentMethod)
     val headingEn = if (entry.vatPct > 0) "TAX INVOICE" else "CUSTOMER BILL"
     val headingAr = if (entry.vatPct > 0) "فاتورة ضريبية" else "فاتورة العميل"
@@ -702,8 +815,16 @@ fun ReceiptPreviewDialog(
 
                             HorizontalDivider(color = Color(0xFFD4D4D8))
                             ReceiptBilingualRow(
-                                if (entry.vatPct > 0) "Amount (Incl. VAT)" else "Amount",
-                                if (entry.vatPct > 0) "المبلغ شامل الضريبة" else "المبلغ",
+                                when {
+                                    entry.vatPct <= 0 -> "Amount"
+                                    entry.vatInclusive -> "Amount (Incl. VAT)"
+                                    else -> "Subtotal (Excl. VAT)"
+                                },
+                                when {
+                                    entry.vatPct <= 0 -> "المبلغ"
+                                    entry.vatInclusive -> "المبلغ شامل الضريبة"
+                                    else -> "المبلغ قبل الضريبة"
+                                },
                                 formatCurrencyDecimal(subtotalBeforeDiscount.toDouble(), config.currencySymbol),
                                 muted = true
                             )
@@ -716,16 +837,20 @@ fun ReceiptPreviewDialog(
                                 )
                             }
                             if (entry.vatPct > 0) {
+                                if (entry.vatInclusive || entry.discountAmount > 0L) {
+                                    ReceiptBilingualRow(
+                                        "Net (Excl. VAT)",
+                                        "الصافي قبل الضريبة",
+                                        formatCurrencyDecimal(vatInfo.netExclVat, config.currencySymbol),
+                                        muted = true
+                                    )
+                                }
+                                val vatModeEn = if (entry.vatInclusive) "Incl." else "Excl."
+                                val vatPrefix = if (entry.vatInclusive) "" else "+"
                                 ReceiptBilingualRow(
-                                    "Net (Excl. VAT)",
-                                    "المبلغ قبل الضريبة",
-                                    formatCurrencyDecimal(netExclVat, config.currencySymbol),
-                                    muted = true
-                                )
-                                ReceiptBilingualRow(
-                                    "VAT (${entry.vatPct}% Incl.)",
+                                    "VAT (${entry.vatPct}% $vatModeEn)",
                                     "ضريبة القيمة المضافة ${entry.vatPct}%",
-                                    formatCurrencyDecimal(vatExact, config.currencySymbol),
+                                    "$vatPrefix${formatCurrencyDecimal(vatInfo.vatAmount, config.currencySymbol)}",
                                     muted = true
                                 )
                             }
@@ -749,7 +874,7 @@ fun ReceiptPreviewDialog(
                                             color = Color(0xFF525A6B)
                                         )
                                     }
-                                    Text(formatCurrencyDecimal(totalGross.toDouble(), config.currencySymbol), style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), color = BurnishedBrass)
+                                    Text(formatCurrencyDecimal(vatInfo.grandTotal, config.currencySymbol), style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), color = BurnishedBrass)
                                 }
                             }
 
@@ -1221,10 +1346,22 @@ fun LeaveTrackerDialog(
                             LeaveType.FULL_DAY to if (isMl) "ഫുൾ ഡേ" else "Full Day",
                             LeaveType.HALF_DAY to if (isMl) "ഹാഫ് ഡേ" else "Half Day",
                             LeaveType.SICK to if (isMl) "സിക്ക്" else "Sick",
-                            LeaveType.EMERGENCY to if (isMl) "അത്യാവശ്യം" else "Emergency"
+                            LeaveType.EMERGENCY to if (isMl) "അത്യാവശ്യം" else "Emergency",
+                            LeaveType.VACATION to if (isMl) "വെക്കേഷൻ (ഓൺ)" else "Vacation (ON)"
                         ).forEach { (t, lbl) ->
                             FilterChip(selected = leaveType == t, onClick = { leaveType = t }, label = { Text(lbl) })
                         }
+                    }
+                    if (leaveType == LeaveType.VACATION) {
+                        Text(
+                            text = if (isMl) {
+                                "വെക്കേഷൻ പുതിയ ദിവസത്തിലും ഓൺ ആയി തുടരും. സ്റ്റാഫ് ഡ്യൂട്ടിയിൽ ചെക്ക് ഇൻ ചെയ്യുമ്പോഴോ അഡ്മിൻ ഓഫ് ചെയ്യുമ്പോഴോ മാത്രമേ തുറക്കൂ."
+                            } else {
+                                "Vacation stays ON across daily resets until the staff checks in for duty or Admin turns it off."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
 
                     OutlinedTextField(
@@ -1245,7 +1382,13 @@ fun LeaveTrackerDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = BurnishedBrass, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("log_leave_submit_button")
                     ) {
-                        Text(if (isMl) "ലീവ് രേഖപ്പെടുത്തുക" else "Log Leave")
+                        Text(
+                            if (leaveType == LeaveType.VACATION) {
+                                if (isMl) "വെക്കേഷൻ ഓൺ ചെയ്യുക" else "Turn Vacation ON"
+                            } else {
+                                if (isMl) "ലീവ് രേഖപ്പെടുത്തുക" else "Log Leave"
+                            }
+                        )
                     }
                     HorizontalDivider()
                 }
@@ -1489,6 +1632,7 @@ fun BillingSettingsDialog(
         salonAddressAr: String,
         vatNumber: String,
         vatPct: Int,
+        vatInclusive: Boolean,
         currencySymbol: String
     ) -> Unit
 ) {
@@ -1499,6 +1643,7 @@ fun BillingSettingsDialog(
     var addrAr by remember { mutableStateOf(config.salonAddressAr) }
     var vatNo by remember { mutableStateOf(config.vatNumber) }
     var vatPctText by remember { mutableStateOf(config.vatPct.toString()) }
+    var vatInclusive by remember { mutableStateOf(config.vatInclusive) }
     var currency by remember { mutableStateOf(config.currencySymbol) }
 
     val currencies = listOf("AED " to "AED", "SAR " to "SAR", "QAR " to "QAR", "OMR " to "OMR", "₹" to "INR ₹")
@@ -1530,11 +1675,30 @@ fun BillingSettingsDialog(
                     }
                 }
 
+                Text(
+                    if (isMl) "ഡിഫോൾട്ട് VAT രീതി" else "Default VAT Mode",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !vatInclusive,
+                        onClick = { vatInclusive = false },
+                        label = { Text(if (isMl) "Exclude VAT\n(+5% ചേർക്കും)" else "Exclude VAT\n(+VAT added)", textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.weight(1f).testTag("settings_vat_exclude_chip")
+                    )
+                    FilterChip(
+                        selected = vatInclusive,
+                        onClick = { vatInclusive = true },
+                        label = { Text(if (isMl) "Include VAT\n(നിരക്കിൽ ഉള്ളത്)" else "Include VAT\n(VAT included)", textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.weight(1f).testTag("settings_vat_include_chip")
+                    )
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = vatPctText,
                         onValueChange = { vatPctText = it.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("VAT % (UAE 5% Included)") },
+                        label = { Text("VAT %") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -1550,9 +1714,17 @@ fun BillingSettingsDialog(
                 }
                 Text(
                     text = if (isMl) {
-                        "UAE നിയമം അനുസരിച്ച് സർവീസ് നിരക്കുകളിൽ 5% VAT ഉൾപ്പെടുത്തിയിരിക്കുന്നു (Net + VAT = Total)."
+                        if (!vatInclusive) {
+                            "Exclude VAT: തുകയ്ക്ക് മുകളിൽ 5% VAT കൂട്ടും (ഉദാ: 50 + 2.50 = AED 52.50)."
+                        } else {
+                            "Include VAT: തുകയിൽ തന്നെ 5% VAT ഉൾപ്പെട്ടിരിക്കും (ഉദാ: 47.62 + 2.38 = AED 50.00)."
+                        }
                     } else {
-                        "Prices include VAT (e.g., UAE 5% VAT). Bills show Net (Excl. VAT) + VAT = Total."
+                        if (!vatInclusive) {
+                            "Exclude VAT: adds VAT on top of price (e.g., 50 + 2.50 = AED 52.50)."
+                        } else {
+                            "Include VAT: extracts VAT inside price (e.g., 47.62 + 2.38 = AED 50.00)."
+                        }
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1565,6 +1737,7 @@ fun BillingSettingsDialog(
                     onSave(
                         nameEn, nameAr, phone, addrEn, addrAr, vatNo,
                         (vatPctText.toIntOrNull() ?: 0).coerceIn(0, 30),
+                        vatInclusive,
                         currency
                     )
                 },
