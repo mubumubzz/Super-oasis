@@ -122,6 +122,9 @@ jobs:
               echo "::warning::app/google-services.json not found; add GOOGLE_SERVICES_JSON (or GOOGLE_SERVICES_JSON_BASE64) in GitHub Secrets to enable Firebase in CI-built APKs."
             fi
           fi
+          if [ -f "app/google-services.json" ]; then
+            python3 -c 'import json; d = json.load(open("app/google-services.json")); pkgs = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in d.get("client", [])]; assert "com.aistudio.salonturn.kmxrpq" in pkgs, f"package_name mismatch: {pkgs}"; print("google-services.json verified for com.aistudio.salonturn.kmxrpq")'
+          fi
 
       - name: Check Gradle Wrapper
         id: gradle_check

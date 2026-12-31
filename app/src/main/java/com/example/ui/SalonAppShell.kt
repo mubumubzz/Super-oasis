@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatListNumbered
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -182,6 +184,7 @@ fun SalonAppShell(
     var showCashMovementDialog by remember { mutableStateOf(false) }
     var showShopLocationDialog by remember { mutableStateOf(false) }
     var showCloudSyncDialog by remember { mutableStateOf(false) }
+    var showCloudOfflineDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(toast) {
         val msg = toast
@@ -334,6 +337,19 @@ fun SalonAppShell(
                                         imageVector = Icons.Filled.CloudDone,
                                         contentDescription = "Cloud Sync",
                                         tint = if (isSyncing) com.example.ui.theme.BurnishedBrass else com.example.ui.theme.SageEmerald,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                            } else {
+                                GlassIconChip(
+                                    onClick = { showCloudOfflineDialog = true },
+                                    modifier = Modifier.testTag("topbar_cloud_offline_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudOff,
+                                        contentDescription = "Cloud Sync Offline",
+                                        tint = com.example.ui.theme.TerracottaRose,
                                         modifier = Modifier.size(19.dp)
                                     )
                                 }
@@ -768,6 +784,39 @@ fun SalonAppShell(
             onSignOutCloud = {
                 showCloudSyncDialog = false
                 onSignOutCloud()
+            }
+        )
+    }
+
+    if (showCloudOfflineDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloudOfflineDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.CloudOff,
+                    contentDescription = null,
+                    tint = com.example.ui.theme.TerracottaRose
+                )
+            },
+            title = {
+                Text(if (isMl) "Cloud Sync ഓഫ് ആണ്" else "Cloud Sync Not Configured")
+            },
+            text = {
+                Text(
+                    if (isMl) {
+                        "ഈ APK ബിൽഡിൽ google-services.json ഇല്ലാത്തതിനാൽ ആപ്പ് ലോക്കൽ മോഡിലാണ് പ്രവർത്തിക്കുന്നത്. അതുകൊണ്ട് രണ്ട് ഫോണുകൾ തമ്മിൽ സിങ്ക് ആകില്ല.\n\nസിങ്ക് ആക്കാൻ GitHub Repo → Settings → Secrets → Actions-ൽ GOOGLE_SERVICES_JSON ചേർത്ത് പുതിയ APK ബിൽഡ് ചെയ്യുക."
+                    } else {
+                        "This APK was built without google-services.json, so data is stored locally on this phone only and will not sync across devices.\n\nTo enable Google Cloud Sync, add GOOGLE_SERVICES_JSON in GitHub Repo Settings → Secrets → Actions and rebuild the APK."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showCloudOfflineDialog = false },
+                    modifier = Modifier.testTag("cloud_offline_ok_button")
+                ) {
+                    Text(if (isMl) "മനസ്സിലായി" else "OK")
+                }
             }
         )
     }
