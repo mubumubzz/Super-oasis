@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,8 +47,15 @@ import com.example.ui.theme.BurnishedBrass
 import com.example.ui.theme.LiquidGlassBackground
 import com.example.ui.theme.SalonTurnTheme
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+
+private fun isFirebaseConfigured(context: Context): Boolean = try {
+    FirebaseApp.getApps(context).isNotEmpty()
+} catch (_: Throwable) {
+    false
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,27 +74,42 @@ class MainActivity : ComponentActivity() {
             val isMl = config.language != "en"
 
             val scope = rememberCoroutineScope()
+            val firebaseReady = remember { isFirebaseConfigured(applicationContext) }
             val credentialManager = remember { CredentialManager.create(this) }
-            var firebaseUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+            var firebaseUser by remember {
+                mutableStateOf(
+                    if (firebaseReady) {
+                        try { Firebase.auth.currentUser } catch (_: Throwable) { null }
+                    } else {
+                        null
+                    }
+                )
+            }
             var triedAutoSignIn by remember { mutableStateOf(false) }
 
-            DisposableEffect(Unit) {
-                val listener = FirebaseAuth.AuthStateListener { auth ->
-                    firebaseUser = auth.currentUser
-                }
-                Firebase.auth.addAuthStateListener(listener)
-                onDispose {
-                    Firebase.auth.removeAuthStateListener(listener)
+            DisposableEffect(firebaseReady) {
+                if (!firebaseReady) {
+                    onDispose { }
+                } else {
+                    val listener = FirebaseAuth.AuthStateListener { auth ->
+                        firebaseUser = auth.currentUser
+                    }
+                    Firebase.auth.addAuthStateListener(listener)
+                    onDispose {
+                        Firebase.auth.removeAuthStateListener(listener)
+                    }
                 }
             }
 
-            LaunchedEffect(Unit) {
-                if (firebaseUser == null && !triedAutoSignIn) {
+            LaunchedEffect(firebaseReady) {
+                if (firebaseReady && firebaseUser == null && !triedAutoSignIn) {
                     triedAutoSignIn = true
                     GoogleAuthHelper.attemptAutoSignIn(
                         context = this@MainActivity,
                         credentialManager = credentialManager,
-                        onAuthSuccess = { firebaseUser = Firebase.auth.currentUser },
+                        onAuthSuccess = {
+                            firebaseUser = try { Firebase.auth.currentUser } catch (_: Throwable) { null }
+                        },
                         onUnauthenticated = { /* Interactive Google Sign-In screen shown */ },
                         scope = scope
                     )
@@ -112,12 +136,55 @@ class MainActivity : ComponentActivity() {
                 isMalayalam = isMl
             ) {
                 val fbUser = firebaseUser
-                if (fbUser == null) {
+                val renderLocalApp: @Composable (
+                    cloudController: CloudSyncController?,
+                    connectedEmail: String,
+                    onSignOutCloud: () -> Unit
+                ) -> Unit = { controller, email, signOutCloud ->
+                    val user = currentUser
+                    if (user == null) {
+                        LocalLoginScreen(
+                            salonName = config.salonName,
+                            language = config.language,
+                            accounts = accounts,
+                            savedAccount = savedLoginUser,
+                            biometricEnabled = biometricEnabled,
+                            rememberLoginDefault = rememberLoginEnabled,
+                            onToggleLanguage = { store.toggleLanguage() },
+                            onLogin = { username, password, remember ->
+                                store.login(username, password, remember)
+                            },
+                            onUnlockSaved = { store.unlockWithSavedLogin() },
+                            onForgetSaved = { store.clearSavedLogin() }
+                        )
+                    } else {
+                        SalonAppShell(
+                            store = store,
+                            currentUser = user,
+                            showNotifBanner = !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                            onRequestNotifPermission = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            onLogout = { store.logout() },
+                            cloudController = controller,
+                            connectedEmail = email,
+                            onSignOutCloud = signOutCloud
+                        )
+                    }
+                }
+
+                if (!firebaseReady) {
+                    renderLocalApp(null, "", {})
+                } else if (fbUser == null) {
                     CloudSignInScreen(
                         salonName = config.salonName,
                         isMl = isMl,
                         onToggleLanguage = { store.toggleLanguage() },
-                        onAuthSuccess = { firebaseUser = Firebase.auth.currentUser }
+                        onAuthSuccess = {
+                            firebaseUser = try { Firebase.auth.currentUser } catch (_: Throwable) { null }
+                        }
                     )
                 } else {
                     val uid = fbUser.uid
@@ -184,38 +251,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             is ShopAccessState.Connected -> {
-                                val user = currentUser
-                                if (user == null) {
-                                    LocalLoginScreen(
-                                        salonName = config.salonName,
-                                        language = config.language,
-                                        accounts = accounts,
-                                        savedAccount = savedLoginUser,
-                                        biometricEnabled = biometricEnabled,
-                                        rememberLoginDefault = rememberLoginEnabled,
-                                        onToggleLanguage = { store.toggleLanguage() },
-                                        onLogin = { username, password, remember ->
-                                            store.login(username, password, remember)
-                                        },
-                                        onUnlockSaved = { store.unlockWithSavedLogin() },
-                                        onForgetSaved = { store.clearSavedLogin() }
-                                    )
-                                } else {
-                                    SalonAppShell(
-                                        store = store,
-                                        currentUser = user,
-                                        showNotifBanner = !hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
-                                        onRequestNotifPermission = {
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            }
-                                        },
-                                        onLogout = { store.logout() },
-                                        cloudController = cloudController,
-                                        connectedEmail = fbUser.email.orEmpty(),
-                                        onSignOutCloud = performCloudSignOut
-                                    )
-                                }
+                                renderLocalApp(cloudController, fbUser.email.orEmpty(), performCloudSignOut)
                             }
                         }
                     }
